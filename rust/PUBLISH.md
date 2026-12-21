@@ -84,15 +84,19 @@ Cùng repo đó cũng là nơi để source. Đẩy snapshot Rust lên `rust/` v
 ```powershell
 $work = Join-Path $env:TEMP ('sync-' + [Guid]::NewGuid().ToString('N'))
 git clone --depth 1 https://github.com/keyesvn/292VpvRelease.git $work
-# chi copy file DA DUOC GIT TRACK o 292VPN-X (khong mang theo target/, dist/, checkpoints/)
-git -C E:\Python\292VPN-X ls-files | ForEach-Object {
-  $d = Join-Path "$work\rust" $_
-  New-Item -ItemType Directory -Force -Path (Split-Path $d) | Out-Null
-  Copy-Item "E:\Python\292VPN-X\$_" $d -Force
+# git archive PHAI RA FILE, không được pipe thẳng sang tar: PowerShell 5.1 làm hỏng
+# nhị phân trong pipeline (tar báo "Damaged tar archive (bad header checksum)" lặp lại,
+# và vẫn exit 0 → rust/ im lặng trống mà script không chết).
+$tar = Join-Path $env:TEMP 'rust-head.tar'
+git -C E:\Python\292VPN-X archive --format=tar -o $tar HEAD
+tar -xf $tar -C "$work\rust"
+(Get-ChildItem "$work\rust" -Recurse -File).Count      # phai >= 200 (2.1.1 la 217)
+# account-server/: CHỈ các file đã tồn tại trên repo + admin.css (xem mục 9)
+foreach ($f in 'src/app.js','src/server.js','src/admin.css','test/server.test.js') {
+  Copy-Item "E:\Python\292VPN\account-server\$f" "$work\account-server\$f" -Force
 }
-Copy-Item E:\Python\292VPN\account-server\src\*.js, E:\Python\292VPN\account-server\src\*.css "$work\account-server\src" -Force
-Copy-Item E:\Python\292VPN\account-server\test\server.test.js "$work\account-server\test" -Force
-git -C $work add -A ; git -C $work commit -m "rust <ver> + account-server device-bound fix"
+git -C $work add -A
+git -C $work commit -F .commitmsg      # viet message bang WriteAllText UTF8Encoding($false)
 git -C $work push origin HEAD:main
 ```
 
@@ -100,6 +104,12 @@ git -C $work push origin HEAD:main
 (670 MB weights), `dist/`, `target/`, `release/`, `*.pfx`, `account-server/.sync-backup-*`,
 `account-server/server.env`, `account-server/secrets/`.
 `.gitignore` của cả hai repo đã chặn — sửa `.gitignore` thì phải giữ nguyên các dòng đó.
+
+**Phạm vi publish của `account-server/`:** repo public chỉ chứa `README.md`, `compose.yaml`,
+`src/{app.js,server.js,wireguard.js,admin.css}`, `test/`. Mấy file `admin.js`, `gpm.js`, `gpm.html`,
+`telegram.js`, `security.js`, `database.js`, `dashboard-cache.js` **chưa từng công khai** → không tự ý
+thêm vào, dù chúng có trong repo local. Đẩy chúng lên là mở toang sơ đồ admin panel cho kẻ tấn công mà
+không ai yêu cầu. Muốn publish chúng thì phải được nói rõ một lần.
 
 ## 4. Nghiệm thu sau publish
 
@@ -168,9 +178,15 @@ uid sai dinh dang      -> 400  {"error":"UID không hợp lệ."}
 
 ## 9. Bẫy đã cắn
 
+- **Pipe nhị phân trong PowerShell 5.1 hỏng im lặng.** `git archive HEAD | tar -x` sinh
+  `Damaged tar archive (bad header checksum)` lặp vô hạn nhưng `$LASTEXITCODE` vẫn 0 → `rust/`
+  rỗng mà script chạy tới tận push. Luôn dùng `git archive -o <file>` rồi `tar -xf <file> -C <dir>`,
+  sau đó **đếm số file** trước khi commit.
+- **`Out-File -Encoding utf8` (PS 5.1) nhét BOM vào đầu commit message** → subject thành
+  `feat(...)` có ký tự vô hình. Viết file message bằng
+  `[IO.File]::WriteAllText($path, $msg, (New-Object Text.UTF8Encoding($false)))`.
 - **`.ps1` chứa tiếng Việt phải lưu UTF-8 **có BOM****. Windows PowerShell 5.1 đọc file không BOM như
-  ANSI → ký tự vỡ, parser báo `Unexpected token`. Script sinh bởi editor mặc định không BOM: sửa xong
-  kiểm tra `EF BB BF` ở 3 byte đầu.
+  ANSI → ký tự vỡ, parser báo `Unexpected token`. Sửa xong kiểm tra `EF BB BF` ở 3 byte đầu.
 - `$ErrorActionPreference='Stop'` + lệnh native viết stderr = **lỗi dừng**, kể cả `2>$null` hay `*> $null`.
   `gh release view` luôn in "release not found" ra stderr khi tag chưa tồn tại → phải hạ preference
   xuống `Continue` quanh phép thử rồi đọc `$LASTEXITCODE`.
@@ -186,3 +202,16 @@ uid sai dinh dang      -> 400  {"error":"UID không hợp lệ."}
 |---|---|---|---|---|
 | 2.1.0 | 2026-12-13 | `1f81b686cf4c` | `292vpn-v2.1.0` | WinTun stale-adapter fix (`DIF_REMOVE` + timeout 45 s) |
 | 2.1.1 | 2026-12-21 | `decabec7109b` | `292vpn-v2.1.1` | `ErrorCode::DeviceBound`, ngừng retry khi dính binding, đổi nhãn "Đăng xuất (máy vẫn còn gắn key)" |
+
+### Ledger — lần publish 2.1.1 (2026-12-21)
+
+| Where | Commit | Nội dung |
+|---|---|---|
+| `E:\Python\292VPN-X` (local, không remote) | `05890e2` | 45 file: WinTun + DeviceBound + PUBLISH.md + tooling |
+| `E:\Python\292VPN` (local) | `c844b93` | `account-server` 4 file |
+| `keyesvn/292VpvRelease` | `a0a575f` | publish kênh 2.1.1 (stable.json + manifest + SHA256SUMS) |
+| `keyesvn/292VpvRelease` | `06386ba` | `account-server/` app.js+server.js+admin.css+test |
+| `keyesvn/292VpvRelease` | `50dc65d` | `rust/` snapshot 217 file lần đầu |
+
+Repo `E:\Python\292VPN` có `origin = keyesvn/292VPN` nhưng repo đó **404 — đã bị xoá**. Commit ở đó
+chỉ có tính local; bản sao GitHub duy nhất là `292VpvRelease`.
