@@ -224,6 +224,51 @@ test("292vpn: WireGuard cấp config riêng, idempotent và chỉ lưu bản mã
   } finally { await app.close(); }
 });
 
+test("292vpn: concurrent VLESS issue chỉ tạo một client panel", async () => {
+  const calls = [];
+  const configUrl = "vless://uuid@example.test:443?security=tls#292vpn";
+  const app = await fixture({
+    xui: { baseUrl: "https://panel.example", token: "panel-token", vpnInboundId: 7 },
+    fetchImpl: async (url, options) => {
+      calls.push({ url, options });
+      if (url.endsWith("/panel/api/clients/add")) {
+        await new Promise((resolve) => setImmediate(resolve));
+        return panelJson(null);
+      }
+      if (url.includes("/panel/api/clients/links/")) return panelJson([configUrl]);
+      throw new Error(`unexpected panel request: ${url}`);
+    },
+  });
+  try {
+    const cookie = await app.login();
+    const csrf = await csrfFor(app, cookie);
+    const created = await app.request("/admin/accounts", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf, product: "292vpn", name: "VLESS Customer", plan: "VPN 30", days: "30" }),
+    });
+    const key = created.body.match(/Key mới \(chỉ hiển thị lần này\): ([A-Z2-9-]+)/)?.[1];
+    const activated = await app.request("/api/vpn/activate", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key, uid: uid("b") }),
+    });
+    const headers = { authorization: `Bearer ${activated.body.token}`, "content-type": "application/json" };
+    const request = { method: "POST", headers, body: JSON.stringify({ node_id: "vn-hanoi-1" }) };
+    const [first, second] = await Promise.all([
+      app.request("/api/vpn/configs/issue", request),
+      app.request("/api/vpn/configs/issue", request),
+    ]);
+
+    assert.equal(first.response.status, 200);
+    assert.equal(second.response.status, 200);
+    assert.equal(first.body.config_url, configUrl);
+    assert.equal(second.body.config_url, configUrl);
+    assert.equal(calls.filter((call) => call.url.endsWith("/panel/api/clients/add")).length, 1);
+    assert.equal(app.db.prepare("SELECT COUNT(*) AS count FROM vpn_allocations WHERE node_id='vn-hanoi-1'").get().count, 1);
+  } finally { await app.close(); }
+});
+
 test("292vpn: node WireGuard vẫn hiện khi metadata có nhưng provisioner tạm thiếu secret", async () => {
   const app = await fixture({
     wireGuardProvisioner: { configured: false, catalogConfigured: true },
@@ -603,6 +648,137 @@ test("proton: worker tiếp tục account sau khi một account lỗi", async ()
   } finally { await app.close(); }
 });
 
+test("telegram: nhắc hạn mỗi ngày 1 lần cho account và Proton rental trong 3 ngày cuối", async () => {
+  const sent = [];
+  const timers = [];
+  const workerRun = () => timers[timers.length - 1]();
+  const app = await fixture({
+    telegram: { token: "123456:TEST-TOKEN", chatId: "999888", intervalMs: 30000 },
+    setIntervalImpl(callback) { timers.push(callback); return { unref() {} }; },
+    fetchImpl: async (url, options) => {
+      if (url.endsWith("/sendMessage")) {
+        sent.push(JSON.parse(options.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true, result: { Sessions: [] } }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  try {
+    const created = await app.createAccount("Pro", 30);
+    // Còn đúng 2 ngày: bên trong cửa sổ nhắc 3 ngày.
+    app.db.prepare("UPDATE accounts SET name='Khach A', expires_at=? WHERE id=?").run("2026-08-01T00:00:00.000Z", created.accountId);
+    app.db.prepare("INSERT INTO proton_accounts(id,name,email,cookie_encrypted,uid,created_at,updated_at) VALUES(1,'Proton Main','p@example.test','x','proton-uid','2026-07-30','2026-07-30')").run();
+    app.db.prepare("INSERT INTO proton_rentals(session_uid,account_id,customer,phone,note,expires_at,created_at,updated_at) VALUES(?,1,'Khach Proton','0900','',?,?,?)").run("rental-uid", "2026-08-01T05:00:00.000Z", "2026-07-30", "2026-07-30");
+    // Ngoài cửa sổ nhắc: không được gửi.
+    const far = await app.createAccount("Pro", 30);
+    app.db.prepare("UPDATE accounts SET name='Khach Xa', expires_at=? WHERE id=?").run("2026-08-20T00:00:00.000Z", far.accountId);
+
+    assert.equal(typeof workerRun, "function");
+    await workerRun();
+    assert.equal(sent.length, 2);
+    assert.equal(sent.every((item) => item.chat_id === "999888" && item.parse_mode === "HTML"), true);
+    const first = sent.map((item) => item.text).join("\n");
+    assert.match(first, /Sắp hết hạn/);
+    assert.match(first, /Khach A/);
+    assert.match(first, /Khach Proton/);
+    assert.equal(first.includes("Khach Xa"), false);
+
+    // Chạy lại trong cùng ngày GMT+7 không gửi trùng.
+    await workerRun();
+    assert.equal(sent.length, 2);
+
+    // Sang ngày mới, cùng kỳ hạn: nhắc lại đúng 1 lần nữa.
+    app.advance(86400000);
+    await workerRun();
+    assert.equal(sent.length, 4);
+  } finally { await app.close(); }
+});
+
+test("telegram: lỗi gửi được ghi lại và không chặn khách khác", async () => {
+  const timers = [];
+  const workerRun = () => timers[timers.length - 1]();
+  const attempted = [];
+  let calls = 0;
+  const app = await fixture({
+    telegram: { token: "123456:TEST-TOKEN", chatId: "999888", intervalMs: 30000 },
+    setIntervalImpl(callback) { timers.push(callback); return { unref() {} }; },
+    fetchImpl: async (url, options) => {
+      if (!url.endsWith("/sendMessage")) return new Response(JSON.stringify({ ok: true, result: { Sessions: [] } }), { headers: { "content-type": "application/json" } });
+      calls += 1;
+      attempted.push(JSON.parse(options.body).text);
+      if (calls === 1) return new Response(JSON.stringify({ ok: false, description: "Bad Request: message text is empty" }), { status: 400, headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: calls } }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  try {
+    const first = await app.createAccount("Pro", 30);
+    const second = await app.createAccount("Pro", 30);
+    app.db.prepare("UPDATE accounts SET expires_at=? WHERE id=?").run("2026-08-01T00:00:00.000Z", first.accountId);
+    app.db.prepare("UPDATE accounts SET expires_at=? WHERE id=?").run("2026-08-01T01:00:00.000Z", second.accountId);
+    await workerRun();
+    assert.equal(attempted.length, 2);
+    const rows = app.db.prepare("SELECT * FROM expiry_reminders ORDER BY id").all();
+    assert.equal(rows.length, 2);
+    assert.match(rows[0].error, /Telegram sendMessage/);
+    assert.equal(rows[0].sent_at, null);
+    assert.ok(rows[1].sent_at);
+    // Tin lỗi chưa gửi thành công sẽ được thử lại ở lần chạy sau.
+    await workerRun();
+    assert.equal(attempted.length, 3);
+    assert.ok(app.db.prepare("SELECT sent_at FROM expiry_reminders WHERE id=?").get(rows[0].id).sent_at);
+  } finally { await app.close(); }
+});
+
+test("telegram: tự liên kết chat từ lệnh /start và bỏ qua chat lạ", async () => {
+  const timers = [];
+  const workerRun = () => timers[timers.length - 1]();
+  const sent = [];
+  let updatesServed = 0;
+  const app = await fixture({
+    telegram: { token: "123456:TEST-TOKEN", adminUserId: "555", intervalMs: 30000 },
+    setIntervalImpl(callback) { timers.push(callback); return { unref() {} }; },
+    fetchImpl: async (url, options) => {
+      if (url.endsWith("/getUpdates")) {
+        updatesServed += 1;
+        if (updatesServed > 1) return new Response(JSON.stringify({ ok: true, result: [] }), { headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ ok: true, result: [
+          { update_id: 1, message: { chat: { id: 111, type: "private", username: "stranger" }, from: { id: 111 }, text: "/start" } },
+          { update_id: 2, message: { chat: { id: 555, type: "private", username: "admin" }, from: { id: 555 }, text: "/start" } },
+        ] }), { headers: { "content-type": "application/json" } });
+      }
+      if (url.endsWith("/sendMessage")) {
+        sent.push(JSON.parse(options.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true, result: { Sessions: [] } }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  try {
+    const created = await app.createAccount("Pro", 30);
+    app.db.prepare("UPDATE accounts SET expires_at=? WHERE id=?").run("2026-08-01T00:00:00.000Z", created.accountId);
+    await workerRun();
+    assert.equal(app.db.prepare("SELECT value FROM telegram_state WHERE key='chat_id'").get().value, "555");
+    assert.equal(sent.every((item) => item.chat_id === "555"), true);
+    assert.match(sent[0].text, /liên kết chat/);
+    assert.equal(sent.some((item) => item.chat_id === "111"), false);
+    const admin = await protonAdmin(app);
+    const worker = await app.request("/admin/telegram/worker", { headers: { cookie: admin.cookie } });
+    assert.equal(worker.body.worker.chatLinked, true);
+    assert.equal(worker.body.worker.sent, 1);
+  } finally { await app.close(); }
+});
+
+test("telegram: endpoint test yêu cầu CSRF và báo lỗi khi chưa có chat", async () => {
+  const app = await fixture({ telegram: { token: "123456:TEST-TOKEN", intervalMs: 30000 }, setIntervalImpl() { return { unref() {} }; } });
+  try {
+    const admin = await protonAdmin(app);
+    const noCsrf = await app.request("/admin/telegram/test", { method: "POST", headers: { cookie: admin.cookie, "content-type": "application/json" }, body: "{}" });
+    assert.equal(noCsrf.response.status, 403);
+    const noChat = await app.request("/admin/telegram/test", { method: "POST", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: "{}" });
+    assert.equal(noChat.response.status, 409);
+  } finally { await app.close(); }
+});
+
 test("migration: thêm email Proton không làm mất account cũ", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "zpm-proton-migration-"));
   const filename = path.join(directory, "accounts.sqlite");
@@ -771,7 +947,7 @@ test("gpm: projections, CSRF, mutation contracts và reveal không lộ key", as
     usedDevices: 1,
     expiresAt: "2030-01-01T00:00:00Z",
     devices: [{ uuid: "device-1", os: "Windows", machineName: "DESKTOP-1" }],
-    subLicenses: [{ uuid: GPM_SUB_UUID, subLicense: fullSubLicense, os: "Windows", machineName: "SUB-1" }],
+    subLicenses: [{ uuid: GPM_SUB_UUID, subLicense: fullSubLicense, os: "Windows", machineName: "SUB-1", note: "khách A" }],
   };
   const app = await fixture({
     gpm: { email: "gpm@example.test", password: "gpm-password" },
@@ -782,6 +958,9 @@ test("gpm: projections, CSRF, mutation contracts và reveal không lộ key", as
       if (url.endsWith(`/licenses/${GPM_LICENSE_UUID}/reset-devices`)) return gpmResponse({ ok: true });
       if (url.endsWith(`/licenses/${GPM_LICENSE_UUID}/sub-licenses`)) return gpmResponse({ subLicenses: [{ uuid: GPM_SUB_UUID, subLicense: fullSubLicense }] });
       if (url.endsWith(`/licenses/${GPM_LICENSE_UUID}/sub-licenses/all`)) return gpmResponse({ ok: true });
+      if (url.endsWith(`/licenses/sub-licenses/${GPM_SUB_UUID}/note`)) return gpmResponse({ ok: true });
+      // GPM không có endpoint reset thiết bị ở cấp sub-license.
+      if (url.includes(`/licenses/sub-licenses/${GPM_SUB_UUID}/reset-devices`)) return gpmResponse({ message: "Cannot POST" }, { status: 404 });
       if (url.endsWith(`/licenses/${GPM_LICENSE_UUID}`)) return gpmResponse(detail);
       if (url.endsWith("/licenses")) return gpmResponse({ data: [detail], meta: { total: 1 } });
       throw new Error(`unexpected GPM URL ${url}`);
@@ -795,13 +974,22 @@ test("gpm: projections, CSRF, mutation contracts và reveal không lộ key", as
     assert.equal(JSON.stringify(listed.body).includes(fullLicense), false);
     assert.equal(JSON.stringify(listed.body).includes(fullSubLicense), false);
     const detailListed = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}`, { headers: { cookie: admin.cookie } });
-    assert.equal(Object.prototype.hasOwnProperty.call(detailListed.body.license, "devices"), false);
+    // Thiết bị chỉ trả tên máy + OS ở cấp license cha, không lộ uuid nội bộ GPM.
+    assert.deepEqual(detailListed.body.license.devices, [{ os: "Windows", machineName: "DESKTOP-1" }]);
+    assert.equal(detailListed.body.license.usedDevices, 1);
+    assert.equal(detailListed.body.license.subLicenses[0].note, "khách A");
 
     const noCsrf = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/reset-devices`, { method: "POST", headers: { cookie: admin.cookie, "content-type": "application/json" }, body: "{}" });
     assert.equal(noCsrf.response.status, 403);
+    // Tạo lịch có tên khách + auto-renew bật, rồi Clear thiết bị phải xóa cả hai.
+    const scheduled = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/sub-licenses/${GPM_SUB_UUID}/schedule`, { method: "PUT", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: JSON.stringify({ csrf: admin.csrf, name: "Khách A", termDays: 30, autoExchange: true }) });
+    assert.equal(scheduled.response.status, 200);
     const reset = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/reset-devices`, { method: "POST", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: JSON.stringify({ csrf: admin.csrf, note: "support request" }) });
     assert.equal(reset.response.status, 200);
+    assert.equal(reset.body.clearedSubLicenses, 1);
     assert.deepEqual(JSON.parse(calls.find((call) => call.url.endsWith("/reset-devices")).options.body), { note: "support request" });
+    // Term local bị xóa hẳn: không còn tên khách, starts_at, expires_at hay auto-renew.
+    assert.equal(app.db.prepare("SELECT COUNT(*) count FROM gpm_sub_license_terms WHERE license_uuid=?").get(GPM_LICENSE_UUID).count, 0);
 
     const created = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/sub-licenses`, { method: "POST", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: JSON.stringify({ csrf: admin.csrf, quantity: 2 }) });
     assert.equal(created.response.status, 201);
@@ -811,6 +999,21 @@ test("gpm: projections, CSRF, mutation contracts và reveal không lộ key", as
     const deleted = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/sub-licenses/all`, { method: "DELETE", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: JSON.stringify({ csrf: admin.csrf }) });
     assert.equal(deleted.response.status, 200);
     assert.equal(calls.some((call) => call.url.endsWith(`/sub-licenses/all`) && call.options.method === "DELETE"), true);
+
+    // Ghi chú sub-license: map sang PATCH /licenses/sub-licenses/{uuid}/note.
+    const noteSaved = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/sub-licenses/${GPM_SUB_UUID}/note`, { method: "PATCH", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: JSON.stringify({ csrf: admin.csrf, note: "  khách A  " }) });
+    assert.equal(noteSaved.response.status, 200);
+    assert.equal(noteSaved.body.note, "khách A");
+    const noteCall = calls.find((call) => call.url.endsWith(`/licenses/sub-licenses/${GPM_SUB_UUID}/note`));
+    assert.equal(noteCall.options.method, "PATCH");
+    assert.deepEqual(JSON.parse(noteCall.options.body), { note: "khách A" });
+    // Ghi chú rỗng phải gửi null để upstream xóa ghi chú thay vì lưu chuỗi rỗng.
+    await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/sub-licenses/${GPM_SUB_UUID}/note`, { method: "PATCH", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: JSON.stringify({ csrf: admin.csrf, note: "" }) });
+    assert.deepEqual(JSON.parse(calls.filter((call) => call.url.endsWith(`/licenses/sub-licenses/${GPM_SUB_UUID}/note`)).at(-1).options.body), { note: null });
+    // Route reset thiết bị cấp sub-license đã bị bỏ vì upstream trả 404.
+    const subResetGone = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/sub-licenses/${GPM_SUB_UUID}/reset-devices`, { method: "POST", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: JSON.stringify({ csrf: admin.csrf }) });
+    assert.equal(subResetGone.response.status, 404);
+    assert.equal(calls.some((call) => call.url.includes("/sub-licenses/") && call.url.endsWith("/reset-devices")), false);
 
     const parentReveal = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/reveal`, { method: "POST", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: JSON.stringify({ csrf: admin.csrf }) });
     assert.equal(parentReveal.body.key, fullLicense);
@@ -879,6 +1082,61 @@ test("gpm: từ chối schedule khi license gốc đã hết hạn hoặc bị t
     const scheduled = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/sub-licenses/${GPM_SUB_UUID}/schedule`, { method: "PUT", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: JSON.stringify({ name: "Sub", startsAt: "2026-07-30T00:00:00.000Z", termDays: 2, autoExchange: true }) });
     assert.equal(scheduled.response.status, 409);
     assert.match(scheduled.body.error, /License gốc đã hết hạn hoặc bị tắt/);
+  } finally { await app.close(); }
+});
+
+test("gpm: list bù subLicenseCount từ chi tiết và clear sub xóa term + exchange key", async () => {
+  const calls = [];
+  // GPM /licenses chỉ trả hasSubLicenses (không có số lượng).
+  const listItem = { uuid: GPM_LICENSE_UUID, license: "PARENT-SECRET", hasSubLicenses: true, limitDevices: 10, devices: [] };
+  let resetAt = "";
+  const detail = () => ({ uuid: GPM_LICENSE_UUID, license: "PARENT-SECRET", hasSubLicenses: true, subLicenses: [
+    { uuid: GPM_SUB_UUID, subLicense: "SUB-SECRET-1", lastDevicesResetAt: resetAt },
+    { uuid: "33333333-3333-4333-8333-333333333333", subLicense: "SUB-SECRET-2", lastDevicesResetAt: "" },
+  ] });
+  const app = await fixture({
+    gpm: { email: "gpm@example.test", password: "gpm-password", autoExchange: false },
+    fetchImpl: async (url, options) => {
+      calls.push({ url, options });
+      if (url.endsWith("/auth/login")) return gpmResponse({ accessToken: "access" });
+      if (url.endsWith(`/licenses/sub-licenses/${GPM_SUB_UUID}/exchange`)) return gpmResponse({});
+      if (url.endsWith(`/licenses/sub-licenses/${GPM_SUB_UUID}/note`)) return gpmResponse({});
+      if (new URL(url).pathname.endsWith("/licenses")) return gpmResponse({ data: [listItem] });
+      return gpmResponse(detail());
+    },
+  });
+  try {
+    const admin = await protonAdmin(app);
+    // GPM list không trả subLicenseCount; server phải bù bằng cách gọi chi tiết.
+    const listed = await app.request("/admin/gpm/licenses", { headers: { cookie: admin.cookie } });
+    assert.equal(listed.response.status, 200);
+    assert.equal(listed.body.licenses[0].hasSubLicenses, true);
+    assert.equal(listed.body.licenses[0].subLicenseCount, 2);
+    // Cache 60s: lần list thứ hai không gọi lại chi tiết.
+    const before = calls.filter((call) => call.url.endsWith(`/licenses/${GPM_LICENSE_UUID}`)).length;
+    await app.request("/admin/gpm/licenses", { headers: { cookie: admin.cookie } });
+    assert.equal(calls.filter((call) => call.url.endsWith(`/licenses/${GPM_LICENSE_UUID}`)).length, before);
+
+    app.db.prepare("INSERT INTO gpm_sub_license_terms VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(GPM_SUB_UUID, GPM_LICENSE_UUID, "2026-07-20T00:00:00.000Z", "2026-08-20T00:00:00.000Z", 30, 1, null, null, "2026-07-20T00:00:00.000Z", "2026-07-20T00:00:00.000Z", "Khách cũ");
+    const cleared = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/sub-licenses/${GPM_SUB_UUID}/clear`, { method: "POST", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: "{}" });
+    assert.equal(cleared.response.status, 200);
+    const exchange = calls.find((call) => call.url.endsWith(`/licenses/sub-licenses/${GPM_SUB_UUID}/exchange`));
+    assert.equal(exchange.options.method, "POST");
+    const note = calls.find((call) => call.url.endsWith(`/licenses/sub-licenses/${GPM_SUB_UUID}/note`));
+    assert.equal(note.options.method, "PATCH");
+    assert.deepEqual(JSON.parse(note.options.body), { note: null });
+    // Term local bị xóa hẳn, không còn tên/lịch/auto-renew.
+    assert.equal(app.db.prepare("SELECT * FROM gpm_sub_license_terms WHERE sub_license_uuid=?").get(GPM_SUB_UUID), undefined);
+    assert.equal(cleared.body.license.subLicenses[0].schedule.status, "unscheduled");
+    assert.equal(cleared.body.license.subLicenses[0].name, "");
+    assert.equal(JSON.stringify(cleared.body).includes("SUB-SECRET-1"), false);
+
+    // Cooldown 72h chặn clear trước khi gọi GPM.
+    resetAt = "2026-07-29T00:00:00.000Z";
+    const beforeClear = calls.length;
+    const cooled = await app.request(`/admin/gpm/licenses/${GPM_LICENSE_UUID}/sub-licenses/${GPM_SUB_UUID}/clear`, { method: "POST", headers: { cookie: admin.cookie, "x-csrf-token": admin.csrf, "content-type": "application/json" }, body: "{}" });
+    assert.equal(cooled.response.status, 409);
+    assert.equal(calls.slice(beforeClear).some((call) => call.url.endsWith("/exchange")), false);
   } finally { await app.close(); }
 });
 
@@ -991,6 +1249,48 @@ test("matrix: key đã bind từ chối UID khác, giữ binding và audit khôn
     const audit = app.db.prepare("SELECT * FROM audit WHERE event='activation_wrong_device'").get();
     assert.ok(audit);
     assert.equal(JSON.stringify(audit).includes(key), false);
+  } finally { await app.close(); }
+});
+
+test("292vpn: uid đã gắn máy khác trả 409 device_bound, không đổi đáp án theo key thật/giả", async () => {
+  const app = await fixture();
+  try {
+    const cookie = await app.login();
+    const csrf = await csrfFor(app, cookie);
+    const make = async (name) => {
+      const created = await app.request("/admin/accounts", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ csrf, product: "292vpn", name, plan: "VPN 30", days: "30" }),
+      });
+      return created.body.match(/Key mới \(chỉ hiển thị lần này\): ([A-Z2-9-]+)/)?.[1];
+    };
+    const first = await make("Bound A");
+    const second = await make("Bound B");
+    await app.request("/api/vpn/activate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: first, uid: uid("a") }) });
+
+    const denied = await app.request("/api/vpn/activate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: second, uid: uid("a") }) });
+    assert.equal(denied.response.status, 409);
+    assert.ok(String(denied.body.error).startsWith("device_bound:"), `sai mã lỗi: ${JSON.stringify(denied.body)}`);
+    // UID hint là thứ admin dán vào ô tìm kiếm để ra account cần gỡ binding.
+    assert.ok(denied.body.error.includes(`${uid("a").slice(0, 8)}...${uid("a").slice(-6)}`), "thiếu UID hint");
+    assert.equal(denied.body.error.includes(second), false, "message không được chứa key");
+
+    // Cùng uid nhưng key rác phải cho đúng cùng một đáp án, nếu không endpoint lại
+    // thành oracle dò xem key có tồn tại hay không.
+    const junk = await app.request("/api/vpn/activate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "XXXX-XXXX-XXXX-XXXX", uid: uid("a") }) });
+    assert.equal(junk.response.status, 409);
+    assert.equal(junk.body.error, denied.body.error);
+
+    // Admin phải nhìn thấy UID ngay trên dòng account để còn search/nhả binding.
+    const page = await app.request("/admin?product=292vpn", { headers: { cookie } });
+    assert.ok(page.body.includes(`data-copy-key="${uid("a")}"`), "panel không render chip UID");
+
+    // Admin mở binding rồi thì key thứ hai kích hoạt bình thường.
+    const accountId = app.db.prepare("SELECT id FROM accounts WHERE name='Bound A'").get().id;
+    app.db.prepare("UPDATE devices SET released_at=? WHERE account_id=?").run("2026-08-01T00:00:00.000Z", accountId);
+    const ok = await app.request("/api/vpn/activate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: second, uid: uid("a") }) });
+    assert.equal(ok.response.status, 200);
   } finally { await app.close(); }
 });
 
@@ -1947,4 +2247,184 @@ test("vless: partial create, bad link, timeout and missing secure config fail sa
     assert.equal(listed.response.status, 504);
     assert.deepEqual(listed.body, { error: "Proton hoặc helper renew phản hồi quá chậm." });
   } finally { await timeout.close(); }
+});
+
+test("csv export controls cover all admin scopes without exposing secrets", async () => {
+  const app = await fixture();
+  try {
+    const { cookie, accountId, key } = await app.createAccount("Pro", 30);
+    const archivedAcc = await app.createAccount("Pro", 30);
+    const token = await csrfFor(app, cookie);
+    await app.request(`/admin/accounts/${archivedAcc.accountId}/action`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf: token, action: "archive" }),
+      redirect: "manual",
+    });
+
+    const page = await app.request("/admin?product=292zm", { headers: { cookie } });
+    assert.equal(page.response.status, 200);
+    assert.equal(page.body.includes(key), false);
+    assert.equal(page.body.includes(archivedAcc.key), false);
+    assert.match(page.body, /<option value="export_csv">/);
+    for (const scope of [
+      "accounts",
+      "archived",
+      "audit",
+      "vless",
+      "proton-sessions",
+      "proton-blocks",
+      "proton-archived-rentals",
+    ]) {
+      assert.ok(page.body.includes(`data-select-all="${scope}"`), `Missing data-select-all for ${scope}`);
+      assert.ok(page.body.includes(`data-export-csv="${scope}"`), `Missing data-export-csv for ${scope}`);
+    }
+    assert.ok(page.body.includes(`data-select-row="accounts" value="${accountId}"`));
+    assert.ok(page.body.includes(`data-select-row="archived" value="${archivedAcc.accountId}"`));
+    assert.ok(page.body.includes('data-select-row="audit"'));
+
+    // GPM có trang riêng theo mẫu master-detail; asset tách khỏi admin.js.
+    const gpmPage = await app.request("/admin/gpm", { headers: { cookie } });
+    assert.equal(gpmPage.response.status, 200);
+    assert.match(String(gpmPage.response.headers.get("content-security-policy")), /default-src 'self'/);
+    assert.equal(gpmPage.response.headers.get("cache-control"), "no-store");
+    assert.ok(gpmPage.body.includes('id="gpmCsrf"'));
+    assert.ok(gpmPage.body.includes('href="/gpm.css"'));
+    assert.ok(gpmPage.body.includes('src="/gpm-icons.js"'));
+    assert.ok(gpmPage.body.includes('src="/gpm.js"'));
+    assert.ok(gpmPage.body.includes('id="master-table-body"'));
+    assert.ok(gpmPage.body.includes('id="kpi-total-licenses"'));
+    assert.ok(gpmPage.body.includes('id="kpi-total-subs"'));
+    assert.ok(gpmPage.body.includes('id="btn-toggle-expand-all"'));
+    assert.ok(gpmPage.body.includes('id="modal-sub-form"'));
+    assert.ok(gpmPage.body.includes('id="modal-confirm"'));
+    assert.ok(gpmPage.body.includes('id="toast-container"'));
+    // CSP chặn inline script/style và CDN, nên markup phải sạch.
+    assert.equal(/<script(?![^>]*src=)/i.test(gpmPage.body), false, "gpm.html không được có inline script");
+    assert.equal(/\son(click|change|input|submit)=/i.test(gpmPage.body), false, "gpm.html không được có handler inline");
+    assert.equal(/\sstyle="/i.test(gpmPage.body), false, "gpm.html không được có style inline");
+    assert.equal(gpmPage.body.includes("cdn.tailwindcss.com"), false);
+    assert.equal(gpmPage.body.includes("unpkg.com"), false);
+    assert.equal(gpmPage.body.includes("fonts.googleapis.com"), false);
+
+    const gpmJs = await app.request("/gpm.js", { headers: { cookie } });
+    assert.equal(gpmJs.response.status, 200);
+    assert.match(String(gpmJs.response.headers.get("content-type")), /javascript/);
+    // Master-detail: mũi tên license cha, nút Quản lý và click dòng đều toggle.
+    assert.ok(gpmJs.body.includes('data-act="toggle-expand"'));
+    assert.ok(gpmJs.body.includes('data-act="select-parent"'));
+    assert.ok(gpmJs.body.includes('data-act="select-sub"'));
+    assert.ok(gpmJs.body.includes('data-act="select-all-subs"'));
+    assert.ok(gpmJs.body.includes('data-act="edit-sub"'));
+    assert.ok(gpmJs.body.includes('data-act="delete-all-subs"'));
+    assert.ok(gpmJs.body.includes('data-act="copy-sub"'));
+    assert.ok(gpmJs.body.includes('"/admin/gpm/licenses"'));
+    assert.equal(/\sstyle="/i.test(gpmJs.body), false, "gpm.js không được render style inline");
+    assert.equal(gpmJs.body.includes("cdn.tailwindcss.com"), false);
+    assert.equal(gpmJs.body.includes("unpkg.com"), false);
+
+    const gpmCss = await app.request("/gpm.css", { headers: { cookie } });
+    assert.equal(gpmCss.response.status, 200);
+    assert.match(String(gpmCss.response.headers.get("content-type")), /text\/css/);
+    assert.ok(gpmCss.body.includes(".custom-checkbox"));
+    assert.ok(gpmCss.body.includes(".tooltip-wrap"));
+    assert.ok(gpmCss.body.includes(".hidden{display:none}"));
+    assert.ok(gpmCss.body.includes(".rotate-90"));
+    assert.ok(gpmCss.body.includes(".shadow-xs"));
+    const gpmIcons = await app.request("/gpm-icons.js", { headers: { cookie } });
+    assert.equal(gpmIcons.response.status, 200);
+    assert.ok(gpmIcons.body.includes("GPM_ICONS"));
+  } finally { await app.close(); }
+});
+
+test("admin accounts and proton CSV export endpoints enforce auth, selection filters, and UTF-8 BOM", async () => {
+  const app = await fixture();
+  try {
+    const unauth = await app.request("/admin/accounts/export.csv", { redirect: "manual" });
+    assert.ok(unauth.response.status === 401 || unauth.response.status === 302);
+
+    const a1 = await app.createAccount("Pro", 30); app.db.prepare("UPDATE accounts SET note=? WHERE id=?").run('Alpha "VIP"', a1.accountId);
+    const a2 = await app.createAccount("Pro", 30); app.db.prepare("UPDATE accounts SET note=? WHERE id=?").run("Beta", a2.accountId);
+    const vpn = await app.createAccount("Pro", 30); app.db.prepare("UPDATE accounts SET product='292vpn', note=? WHERE id=?").run("Gamma VPN", vpn.accountId);
+    const cookie = a1.cookie;
+    const token = await csrfFor(app, cookie);
+    await app.request(`/admin/accounts/${a2.accountId}/action`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf: token, action: "archive" }),
+      redirect: "manual",
+    });
+
+    const selectedCsv = await app.request(`/admin/accounts/export.csv?product=292zm&ids=${a1.accountId}`, { headers: { cookie } });
+    assert.equal(selectedCsv.response.status, 200);
+    assert.match(selectedCsv.response.headers.get("content-type") || "", /text\/csv/);
+    const selectedCsvRaw = Buffer.from(await (await fetch(selectedCsv.response.url, { headers: { cookie } })).arrayBuffer());
+    assert.deepEqual(selectedCsvRaw.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]));
+    assert.ok(selectedCsv.body.startsWith('"ID","Sản phẩm","Tên khách hàng","Key"'));
+    assert.ok(selectedCsv.body.includes(`"${a1.accountId}","292zm"`));
+    assert.ok(selectedCsv.body.includes('"Alpha ""VIP"""'));
+    assert.equal(selectedCsv.body.includes(a1.key), true);
+    assert.equal(selectedCsv.body.includes(a2.key), false);
+    assert.equal(selectedCsv.body.includes(`"${a2.accountId}"`), false);
+    assert.equal(selectedCsv.body.includes("Gamma VPN"), false);
+
+    const archivedCsv = await app.request(`/admin/accounts/export.csv?product=292zm&archived=1&ids=${a2.accountId}`, { headers: { cookie } });
+    assert.equal(archivedCsv.response.status, 200);
+    assert.ok(archivedCsv.body.includes(`"${a2.accountId}","292zm"`));
+    assert.equal(archivedCsv.body.includes(a2.key), true);
+
+    const vpnCsv = await app.request(`/admin/accounts/export.csv?product=292vpn&ids=${vpn.accountId}`, { headers: { cookie } });
+    assert.equal(vpnCsv.response.status, 200);
+    assert.ok(vpnCsv.body.includes(`"${vpn.accountId}","292vpn"`));
+
+    const protonAcc = await createProtonAccount(app, { cookie, csrf: await csrfFor(app, cookie) }, { name: "Proton-1" });
+    // protonAcc created above
+    app.db.prepare("INSERT INTO proton_rentals(session_uid,account_id,customer,phone,note,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)")
+      .run("uid-one", protonAcc.id, "Khach 1", "0901", "note1", "2030-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+    app.db.prepare("INSERT INTO proton_rentals(session_uid,account_id,customer,phone,note,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)")
+      .run("uid-two", protonAcc.id, "Khach 2", "0902", "note2", "2030-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+
+    const protonFiltered = await app.request(`/admin/proton/export.csv?accountId=${protonAcc.id}&uids=uid-two`, { headers: { cookie } });
+    assert.equal(protonFiltered.response.status, 200);
+    const protonCsvRaw = Buffer.from(await (await fetch(protonFiltered.response.url, { headers: { cookie } })).arrayBuffer());
+    assert.deepEqual(protonCsvRaw.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]));
+    assert.ok(protonFiltered.body.startsWith("sessionUid,accountId,customer,phone,note,expiresAt"));
+    assert.ok(protonFiltered.body.includes('"uid-two"'));
+    assert.equal(protonFiltered.body.includes('"uid-one"'), false);
+  } finally { await app.close(); }
+});
+
+test("proton operations UI includes 2-column workspace, filter pills, bulk bar, quick days, and zero external CDNs", async () => {
+  const app = await fixture();
+  try {
+    const cookie = await app.login();
+    const page = await app.request("/admin", { headers: { cookie } });
+    assert.equal(page.response.status, 200);
+    for (const marker of [
+      'id="protonAccountRail"',
+      'id="protonAccountSearch"',
+      'id="protonAllAccountsSlot"',
+      'id="protonWorkerCard"',
+      'id="protonKpiExpiredCard"',
+      'id="protonFilterPills"',
+      'id="protonBulkBar"',
+      'id="protonBulkExtendBtn"',
+      'id="protonBulkBlockBtn"',
+      'id="protonWorkerDialog"',
+      'data-proton-quick-days="30"',
+      'data-proton-sort="customer"',
+      'data-proton-sort="timeLeft"',
+      'data-proton-sort="expiresAt"',
+    ]) {
+      assert.ok(page.body.includes(marker), `Missing Proton UI marker: ${marker}`);
+    }
+    assert.equal(page.body.includes("cdn.tailwindcss.com"), false);
+    assert.equal(page.body.includes("unpkg.com/lucide"), false);
+    assert.equal(/\{\{[A-Z0-9_]+\}\}/.test(page.body), false);
+    const js = await app.request("/admin.js", { headers: { cookie } });
+    assert.equal(js.response.status, 200);
+    assert.ok(js.body.includes("protonSessionMeta"));
+    assert.ok(js.body.includes("renderProtonFilterPills"));
+    assert.ok(js.body.includes("data-proton-scope-all"));
+  } finally { await app.close(); }
 });

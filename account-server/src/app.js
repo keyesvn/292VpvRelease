@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { createTelegramClient } = require("./telegram");
 const { createKey, createVpnKey, decryptText, encryptText, randomToken, sha256, verifyPassword } = require("./security");
 
 const MAX_BODY = 32 * 1024;
@@ -16,6 +17,11 @@ const VPN_PENDING_APPROVAL_MS = 10 * 60 * 1000;
 const LEASE_SECONDS = 300;
 const GRACE_SECONDS = 24 * 3600;
 const STATUS_ERROR = "Key hoặc tài khoản không hợp lệ.";
+// Máy đã gắn với key khác: client cần nói cho khách biết phải nhờ mở binding,
+// không phải bảo họ nhập lại key. Chuỗi "device_bound:" là mã để client nhận diện.
+// Kèm UID rút gọn vì ô tìm kiếm của admin match chuỗi con (admin.js:1363), nên
+// khách chỉ cần đọc đúng 8 ký tự này là ra account cần bấm Reset binding.
+const deviceBoundError = (uid) => `device_bound: Máy này (UID ${uidHint(uid)}) đã gắn với một key khác. Đăng xuất không gỡ được liên kết — hãy gửi đúng UID này cho hỗ trợ để mở khoá thiết bị rồi kích hoạt lại.`;
 const GMT7_OFFSET = 7 * 3600 * 1000;
 const LOGIN_WINDOW_MS = 15 * 60000;
 const MAX_LOGIN_CLIENTS = 10000;
@@ -28,6 +34,9 @@ const GPM_TIMEOUT_MS = 15000;
 const GPM_REFRESH_COOKIE = "refreshToken_account";
 const GPM_EXCHANGE_COOLDOWN_MS = 72 * 3600000;
 const GPM_EXPIRING_WINDOW_MS = 72 * 3600000;
+const TELEGRAM_REMIND_DAYS = 3;
+const TELEGRAM_REMINDER_INTERVAL_MS = 300000;
+const TELEGRAM_MAX_ATTEMPTS = 5;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROTON_BASE_URL = "https://account.protonvpn.com";
 const PROTON_ORIGIN = "https://account.protonvpn.com";
@@ -207,11 +216,17 @@ function createApp(options) {
   const adminHtml = fs.readFileSync(path.join(__dirname, "admin.html"), "utf8");
   const adminCss = fs.readFileSync(path.join(__dirname, "admin.css"), "utf8");
   const adminJs = fs.readFileSync(path.join(__dirname, "admin.js"), "utf8");
+  const gpmHtml = fs.readFileSync(path.join(__dirname, "gpm.html"), "utf8");
+  const gpmCss = fs.readFileSync(path.join(__dirname, "gpm.css"), "utf8");
+  const gpmJs = fs.readFileSync(path.join(__dirname, "gpm.js"), "utf8");
+  const gpmIconsJs = fs.readFileSync(path.join(__dirname, "gpm-icons.js"), "utf8");
   const dashboardCacheJs = fs.readFileSync(path.join(__dirname, "dashboard-cache.js"), "utf8");
   const loginAttempts = new Map();
   const xui = normalizeXuiConfig(options.xui || {});
   const hysteria2Url = String(options.hysteria2Url || "").trim();
   const hasHysteria2 = /^hy(?:steria)?2:\/\//i.test(hysteria2Url);
+  const mirageHkUrl = String(options.mirageHkUrl || "").trim();
+  const hasMirageHk = /^(?:mirage(?:-x)?|mx):\/\//i.test(mirageHkUrl);
   const wireGuardProvisioner = options.wireGuardProvisioner || { configured: false };
   const wireGuardProvisionerHcm = options.wireGuardProvisionerHcm || { configured: false };
   const wireGuardProvisionerSg = options.wireGuardProvisionerSg || { configured: false };
@@ -220,6 +235,8 @@ function createApp(options) {
   const gpm = normalizeGpmConfig(options.gpm || {});
   const gpmAuth = { accessToken: "", refreshCookie: "", user: null, renewedAt: 0, pending: null };
   const proton = normalizeProtonConfig(options.proton || {});
+  const telegram = normalizeTelegramConfig(options.telegram || {});
+  const telegramClient = createTelegramClient({ token: telegram.token, fetchImpl: options.telegramFetchImpl || fetchImpl, timeoutMs: options.telegramTimeoutMs });
   const protonRefreshPending = new Map();
   let protonRefreshQueue = Promise.resolve();
   const protonUidLocks = new Map();
@@ -480,6 +497,16 @@ function createApp(options) {
       sessionGraceMs: Math.max(0, Number(config.sessionGraceMs) || 300000),
       timeoutMs: Math.max(1000, Number(config.timeoutMs) || PROTON_TIMEOUT_MS),
     };
+  }
+
+  // Chat ID do quản trị viên cấu hình hoặc do worker tự học từ lần /start đầu
+  // tiên (lưu trong telegram_state để không mất khi restart container).
+  function normalizeTelegramConfig(config) {
+    const token = String(config.token || "").trim();
+    const chatId = String(config.chatId || "").trim();
+    const intervalMs = Math.max(30000, Number(config.intervalMs) || TELEGRAM_REMINDER_INTERVAL_MS);
+    const remindDays = Math.max(1, Math.min(30, Number(config.remindDays) || TELEGRAM_REMIND_DAYS));
+    return { token, chatId, adminUserId: String(config.adminUserId || "").trim(), intervalMs, remindDays, autoDiscover: config.autoDiscover !== false, enabled: config.enabled !== false };
   }
 
   function protonHeaders(account, includeJson = false) {
@@ -802,7 +829,13 @@ function createApp(options) {
       }
       let result;
       try { result = await response.json(); } catch { throw Object.assign(new Error("GPM trả dữ liệu không hợp lệ."), { status: 502 }); }
-      if (!response.ok) throw Object.assign(new Error("GPM từ chối yêu cầu."), { status: 502 });
+      if (!response.ok) {
+        // GPM trả lý do cụ thể cho lỗi 4xx (cooldown 72h, hết quota thiết bị...).
+        // Chỉ chuyển tiếp thông điệp ngắn, không kèm payload hay token.
+        const upstream = response.status < 500 ? String(result?.message || "").trim() : "";
+        const reason = upstream ? `: ${upstream.slice(0, 160)}` : "";
+        throw Object.assign(new Error(`GPM từ chối yêu cầu${reason}`), { status: 502 });
+      }
       return result?.data;
     } catch (error) {
       if (error.name === "AbortError") throw Object.assign(new Error("GPM phản hồi quá chậm."), { status: 504 });
@@ -846,6 +879,7 @@ function createApp(options) {
        usedDevices: Array.isArray(license.devices) ? license.devices.length : cleanNumber(license.usedDevices),
       expiresAt,
       lastDevicesResetAt: String(license.lastDevicesResetAt || ""),
+      lastCreateSubLicensesListAt: String(license.lastCreateSubLicensesListAt || ""),
       hasSubLicenses: Boolean(license.hasSubLicenses) || Array.isArray(license.subLicenses) && license.subLicenses.length > 0,
       subLicenseCount: cleanNumber(license.subLicenseCount ?? license.subLicensesCount ?? (Array.isArray(license.subLicenses) ? license.subLicenses.length : 0)),
     };
@@ -886,12 +920,22 @@ function createApp(options) {
     const subLicenses = license.subLicenses || [];
     return {
       ...base,
+      // Thiết bị thật của GPM chỉ tồn tại ở cấp license cha (sub-license không
+      // có trường device). Chỉ trả tên máy + OS, bỏ uuid/nội bộ upstream.
+      devices: (Array.isArray(license.devices) ? license.devices : [])
+        .filter((item) => item && typeof item === "object")
+        .slice(0, 500)
+        .map((item) => ({
+          os: String(item.os || "").slice(0, 40),
+          machineName: String(item.machineName || "").slice(0, 120),
+        })),
       subLicenses: subLicenses.filter((item) => item && typeof item === "object" && UUID_PATTERN.test(String(item.uuid || ""))).map((item) => ({
         uuid: String(item?.uuid || ""),
         name: projectGpmSchedule(gpmTerm(String(item?.uuid || ""))).name,
         subLicenseMasked: maskKey(item?.subLicense),
         os: String(item?.os || "").slice(0, 40),
         machineName: String(item?.machineName || "").slice(0, 80),
+        note: String(item?.note || "").slice(0, 300),
         lastDevicesResetAt: String(item?.lastDevicesResetAt || ""),
         ...gpmExchangeAvailability(item?.lastDevicesResetAt),
         schedule: projectGpmSchedule(gpmTerm(String(item?.uuid || ""))),
@@ -907,6 +951,23 @@ function createApp(options) {
 
   async function gpmLicenseDetail(uuid) {
     return await gpmRequest(`/licenses/${encodeURIComponent(uuid)}`);
+  }
+
+  // GPM /licenses không trả số sub-license và không hỗ trợ include, nên phải
+  // gọi chi tiết. Cache ngắn để danh sách/KPI không bắn lại mỗi 60 giây.
+  const gpmSubCountCache = new Map();
+  const GPM_SUB_COUNT_TTL_MS = 60000;
+  async function gpmSubLicenseCount(uuid) {
+    const cached = gpmSubCountCache.get(uuid);
+    if (cached && clock() - cached.at < GPM_SUB_COUNT_TTL_MS) return cached.count;
+    try {
+      const detail = await gpmLicenseDetail(uuid);
+      const count = Array.isArray(detail?.subLicenses) ? detail.subLicenses.length : 0;
+      gpmSubCountCache.set(uuid, { at: clock(), count });
+      return count;
+    } catch {
+      return cached?.count || 0;
+    }
   }
 
   async function requireGpmChild(parentUuid, childUuid, detail = null) {
@@ -1184,6 +1245,145 @@ function createApp(options) {
   }
   const protonTimer = setIntervalImpl(runProtonWorker, proton.autoRevokeIntervalMs);
   if (typeof protonTimer?.unref === "function") protonTimer.unref();
+
+  // ----- Nhắc hạn qua Telegram -----
+  // Bot API chỉ gửi được tới chat mà bot đã được thêm; Chat ID lấy từ
+  // TELEGRAM_CHAT_ID hoặc tự học ở lần /start đầu tiên rồi ghi vào
+  // telegram_state để khách lạ không thể chiếm lại chat.
+  function gmt7Parts(timestamp) {
+    const shifted = new Date(timestamp + GMT7_OFFSET);
+    const pad = (n) => String(n).padStart(2, "0");
+    return {
+      date: `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`,
+      label: `${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())} ${pad(shifted.getUTCDate())}/${pad(shifted.getUTCMonth() + 1)}/${shifted.getUTCFullYear()}`,
+    };
+  }
+  function telegramState(key) {
+    return db.prepare("SELECT value FROM telegram_state WHERE key=?").get(key)?.value || "";
+  }
+  function setTelegramState(key, value) {
+    db.prepare("INSERT INTO telegram_state(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").run(key, String(value), nowIso(clock));
+  }
+  function telegramChatId() {
+    return telegram.chatId || telegramState("chat_id");
+  }
+  // Telegram HTML chỉ hiểu &lt; &gt; &amp; &quot;; escapeHtml() còn sinh &#039;
+  // nên không dùng lại trực tiếp cho nội dung gửi đi.
+  function telegramHtml(value) { return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
+  function reminderText(kind, row) {
+    const expiry = parseIsoDate(row.expires_at);
+    const remaining = formatDetailedRemainingTime(row.expires_at, clock);
+    const expiryLabel = expiry ? gmt7Parts(expiry.getTime()).label : String(row.expires_at || "");
+    if (kind === "account") {
+      const product = row.product === "292vpn" ? "292VPN" : "Zpool";
+      return [
+        "⏳ <b>Sắp hết hạn</b>",
+        `Khách: <b>${telegramHtml(row.name || row.note || `Account #${row.id}`)}</b> (#${row.id})`,
+        `Sản phẩm: ${telegramHtml(product)} · ${telegramHtml(row.plan)}`,
+        `Hết hạn: <b>${telegramHtml(expiryLabel)}</b> (còn ${telegramHtml(remaining)})`,
+        `Key: <code>${telegramHtml(row.key_hint || "")}</code>`,
+      ].join("\n");
+    }
+    return [
+      "⏳ <b>Proton sắp hết hạn</b>",
+      `Khách: <b>${telegramHtml(row.customer || "Chưa đặt tên")}</b>${row.phone ? ` · ${telegramHtml(row.phone)}` : ""}`,
+      `Account Proton: ${telegramHtml(row.account_name || "-")}`,
+      `UID: <code>${telegramHtml(uidHint(row.session_uid))}</code>`,
+      `Hết hạn: <b>${telegramHtml(expiryLabel)}</b> (còn ${telegramHtml(remaining)})`,
+    ].join("\n");
+  }
+  function pendingReminder(kind, refId, expiresAt, reminderDate) {
+    const existing = db.prepare("SELECT * FROM expiry_reminders WHERE source=? AND ref_id=? AND expires_at=? AND reminder_date=?").get(kind, refId, expiresAt, reminderDate);
+    if (!existing) {
+      const timestamp = nowIso(clock);
+      db.prepare("INSERT INTO expiry_reminders(source,ref_id,expires_at,reminder_date,attempts,created_at,updated_at) VALUES(?,?,?,?,0,?,?)").run(kind, refId, expiresAt, reminderDate, timestamp, timestamp);
+      return true;
+    }
+    return !existing.sent_at && existing.attempts < TELEGRAM_MAX_ATTEMPTS;
+  }
+
+  const telegramWorker = { enabled: Boolean(telegram.enabled && telegram.token), running: false, lastRunAt: null, lastError: null, sent: 0, failed: 0, chatLinked: false };
+  async function discoverTelegramChat() {
+    if (!telegram.autoDiscover || telegramChatId()) return;
+    try {
+      const updates = await telegramClient.call("getUpdates", { limit: 100, allowed_updates: ["message"] });
+      const allowedUser = String(telegram.adminUserId || "").trim();
+      let matched = "";
+      for (const update of Array.isArray(updates) ? updates : []) {
+        const message = update?.message;
+        const chat = message?.chat;
+        if (!chat || chat.type !== "private") continue;
+        if (allowedUser && String(message.from?.id || "") !== allowedUser) continue;
+        // Chỉ nhận lệnh /start để tránh lấy nhầm một cuộc trò chuyện cũ.
+        if (!/^\/start\b/.test(String(message.text || ""))) continue;
+        matched = String(chat.id);
+        break;
+      }
+      if (!matched) return;
+      setTelegramState("chat_id", matched);
+      await telegramClient.send("✅ Đã liên kết chat này để nhận nhắc hạn khách hàng.", matched).catch(() => {});
+      audit("telegram_chat_linked", null, "", `chat=${matched.slice(-4).padStart(matched.length, "*")}`);
+    } catch (error) {
+      telegramWorker.lastError = String(error.message || "Không lấy được Chat ID Telegram.").slice(0, 160);
+    }
+  }
+  async function runTelegramWorker() {
+    if (!telegramWorker.enabled || telegramWorker.running) return;
+    telegramWorker.running = true;
+    telegramWorker.lastError = null;
+    try {
+      await discoverTelegramChat();
+      const chatId = telegramChatId();
+      telegramWorker.chatLinked = Boolean(chatId);
+      if (!chatId) {
+        telegramWorker.lastError = "Chưa có Chat ID: nhắn /start cho bot hoặc đặt TELEGRAM_CHAT_ID.";
+        return;
+      }
+      const now = clock();
+      const windowMs = telegram.remindDays * 86400000;
+      const reminderDate = gmt7Parts(now).date;
+      const cutoff = new Date(now + windowMs).toISOString();
+      // Bảng dedupe chỉ cần giữ quanh cửa sổ nhắc; xóa bản ghi quá cũ để
+      // không phình vô hạn sau nhiều tháng vận hành.
+      db.prepare("DELETE FROM expiry_reminders WHERE expires_at < ?").run(new Date(now - 60 * 86400000).toISOString());
+      const accounts = db.prepare(`SELECT a.id, a.name, a.note, a.plan, a.product, a.expires_at, k.key_hint
+        FROM accounts a JOIN account_keys k ON k.account_id=a.id
+        WHERE a.archived_at IS NULL AND a.status='active' AND a.enabled != 0 AND a.expires_at > ? AND a.expires_at <= ?
+        ORDER BY a.expires_at`).all(nowIso(clock), cutoff);
+      const rentals = db.prepare(`SELECT r.session_uid, r.customer, r.phone, r.expires_at, a.name account_name
+        FROM proton_rentals r LEFT JOIN proton_accounts a ON a.id=r.account_id
+        WHERE r.archived_at IS NULL AND r.expires_at IS NOT NULL AND r.expires_at > ? AND r.expires_at <= ?
+        ORDER BY r.expires_at`).all(nowIso(clock), cutoff);
+      const jobs = [
+        ...accounts.map((row) => ({ kind: "account", refId: String(row.id), expiresAt: row.expires_at, row })),
+        ...rentals.map((row) => ({ kind: "proton_rental", refId: row.session_uid, expiresAt: row.expires_at, row })),
+      ];
+      for (const job of jobs) {
+        if (!pendingReminder(job.kind, job.refId, job.expiresAt, reminderDate)) continue;
+        try {
+          const result = await telegramClient.send(reminderText(job.kind, job.row), chatId);
+          db.prepare("UPDATE expiry_reminders SET attempts=attempts+1,sent_at=?,message_id=?,error=NULL,updated_at=? WHERE source=? AND ref_id=? AND expires_at=? AND reminder_date=?")
+            .run(nowIso(clock), String(result?.message_id || ""), nowIso(clock), job.kind, job.refId, job.expiresAt, reminderDate);
+          telegramWorker.sent += 1;
+        } catch (error) {
+          const message = String(error.message || "Gửi Telegram thất bại.").slice(0, 200);
+          db.prepare("UPDATE expiry_reminders SET attempts=attempts+1,error=?,updated_at=? WHERE source=? AND ref_id=? AND expires_at=? AND reminder_date=?")
+            .run(message, nowIso(clock), job.kind, job.refId, job.expiresAt, reminderDate);
+          telegramWorker.failed += 1;
+          telegramWorker.lastError = message;
+          if (error.telegramFatal) break;
+        }
+      }
+      telegramWorker.lastRunAt = nowIso(clock);
+    } catch (error) {
+      telegramWorker.lastError = String(error.message || "Worker Telegram thất bại.").slice(0, 160);
+    } finally { telegramWorker.running = false; }
+  }
+  if (telegramWorker.enabled) {
+    const reminderTimer = setIntervalImpl(runTelegramWorker, telegram.intervalMs);
+    if (typeof reminderTimer?.unref === "function") reminderTimer.unref();
+  }
+
   function accountProjection(row) {
     return {
       status: row.archived_at ? "archived" : row.status,
@@ -1277,6 +1477,16 @@ function createApp(options) {
     const uid = text(body.uid, 64, 64, "UID").toLowerCase();
     if (!UID_PATTERN.test(uid)) throw Object.assign(new Error("UID không hợp lệ."), { status: 400 });
     let row = db.prepare(`SELECT a.*, k.key_hint FROM account_keys k JOIN accounts a ON a.id=k.account_id WHERE k.key_hash=? AND a.product=?`).get(sha256(key), product);
+    // Máy đã gắn account khác thì phải nói rõ là do binding, không phải key sai.
+    // Key rác và key của account khác đều trả về cùng một đáp án nên đáp án này
+    // chỉ phụ thuộc uid của chính người gọi -- endpoint vẫn không phải oracle.
+    if (product === "292vpn") {
+      const bound = db.prepare("SELECT account_id FROM devices WHERE uid=? AND released_at IS NULL").get(uid);
+      if (bound && (!row || bound.account_id !== row.id)) {
+        audit("activation_wrong_device", bound.account_id, uid, "uid_already_assigned");
+        return json(res, 409, { error: deviceBoundError(uid) });
+      }
+    }
     if (!row || row.archived_at || row.status !== "active" || row.enabled === 0 || row.expires_at <= nowIso(clock)) {
       audit("activation_denied", row?.id || null, uid, "invalid_status_or_expiry");
       return json(res, 403, { error: STATUS_ERROR });
@@ -1298,7 +1508,7 @@ function createApp(options) {
           if (product === "292vpn") {
             db.exec("ROLLBACK");
             audit("activation_wrong_device", row.id, uid, "uid_already_assigned");
-            return json(res, 403, { error: STATUS_ERROR });
+            return json(res, 409, { error: deviceBoundError(uid) });
           }
           archiveAccount(assignedElsewhere.account_id, timestamp);
         }
@@ -1373,6 +1583,7 @@ function createApp(options) {
       blocked,
       account: { ...accountProjection({ ...session, last_seen_at: timestamp }), status: expired ? "expired" : session.status },
       device: { status: session.device_status, pendingUntil: session.pending_until },
+      ...(product === "292vpn" ? { nodesVersion: vpnNodesVersion({ includeMirage: clientSupportsMirage(req) }) } : {}),
     });
   }
 
@@ -1410,16 +1621,107 @@ function createApp(options) {
     return json(res, 200, { ok: true });
   }
 
+  function clientSupportsMirage(req) {
+    const ua = String(req?.headers?.["user-agent"] || "");
+    const m = ua.match(/292VPN-Rust\/(\d+)\.(\d+)/i);
+    if (!m) return false;
+    const major = Number(m[1]);
+    const minor = Number(m[2]);
+    return major > 2 || (major === 2 && minor >= 1);
+  }
+
+  function buildVpnNodes(options = {}) {
+    const includeMirage = Boolean(options.includeMirage);
+    const nodes = [{
+      id: "vn-hanoi-1",
+      name: "VN - H\u00e0 N\u1ed9i 1",
+      country: "Vietnam",
+      country_code: "VN",
+      city: "Hanoi",
+      protocol: "vless",
+      protocol_tag: "VS",
+      subtitle: "H\u00e0 N\u1ed9i \u00b7 VLESS \u00b7 \u1ed4n \u0111\u1ecbnh, v\u01b0\u1ee3t t\u01b0\u1eddng l\u1eeda",
+      recommended: true,
+    }];
+    if (hasHysteria2) nodes.push({
+      id: "vn-hanoi-2",
+      name: "VN - H\u00e0 N\u1ed9i 2",
+      country: "Vietnam",
+      country_code: "VN",
+      city: "Hanoi",
+      protocol: "hysteria2",
+      protocol_tag: "HY",
+      subtitle: "H\u00e0 N\u1ed9i \u00b7 Hysteria2 \u00b7 T\u1ed1c \u0111\u1ed9 cao",
+      recommended: false,
+    });
+    if (wireGuardProvisioner.catalogConfigured || wireGuardProvisioner.configured) nodes.push({
+      id: "vn-hanoi-3",
+      name: "VN - H\u00e0 N\u1ed9i 3",
+      country: "Vietnam",
+      country_code: "VN",
+      city: "Hanoi",
+      protocol: "wireguard",
+      protocol_tag: "WG",
+      subtitle: "H\u00e0 N\u1ed9i \u00b7 WireGuard \u00b7 \u0110\u1ed9 tr\u1ec5 th\u1ea5p, VoIP",
+      recommended: false,
+    });
+    if (wireGuardProvisionerHcm.catalogConfigured || wireGuardProvisionerHcm.configured) nodes.push({
+      id: "vn-hcm-1",
+      name: "VN - HCM",
+      country: "Vietnam",
+      country_code: "VN",
+      city: "HoChiMinh",
+      protocol: "wireguard",
+      protocol_tag: "WG",
+      subtitle: "TP.HCM \u00b7 WireGuard \u00b7 \u0110\u1ed9 tr\u1ec5 th\u1ea5p, VoIP",
+      recommended: false,
+    });
+    if (wireGuardProvisionerSg.catalogConfigured || wireGuardProvisionerSg.configured) nodes.push({
+      id: "sg-wg-1",
+      name: "SG - Singapore",
+      country: "Singapore",
+      country_code: "SG",
+      city: "Singapore",
+      protocol: "wireguard",
+      protocol_tag: "WG",
+      subtitle: "Singapore \u00b7 WireGuard \u00b7 \u0110\u1ed9 tr\u1ec5 th\u1ea5p, VoIP",
+      recommended: false,
+    });
+    if (wireGuardProvisionerHk.catalogConfigured || wireGuardProvisionerHk.configured) nodes.push({
+      id: "hk-wg-1",
+      name: "HK - Hong Kong",
+      country: "Hong Kong",
+      country_code: "HK",
+      city: "HongKong",
+      protocol: "wireguard",
+      protocol_tag: "WG",
+      subtitle: "Hong Kong \u00b7 WireGuard \u00b7 \u0110\u1ed9 tr\u1ec5 th\u1ea5p, VoIP",
+      recommended: false,
+    });
+    if (hasMirageHk && includeMirage) nodes.push({
+      id: "hk-mx-1",
+      name: "HK - Hong Kong (MX)",
+      country: "Hong Kong",
+      country_code: "HK",
+      city: "HongKong",
+      protocol: "mirage",
+      protocol_tag: "MX",
+      subtitle: "Hong Kong \u00b7 MIRAGE-X \u00b7 T\u1ef1 chuy\u1ec3n UDP/TCP",
+      recommended: false,
+    });
+    return nodes;
+  }
+
+  function vpnNodesVersion(options = {}) {
+    return sha256(JSON.stringify(buildVpnNodes(options))).slice(0, 16);
+  }
+
   async function vpnNodes(req, res) {
     const session = findByToken(bearer(req), "292vpn");
-    if (!session) return json(res, 401, { error: "Phiên không hợp lệ." });
-    const nodes = [{ id: "vn-hanoi-1", name: "VN - Hà Nội 1", country: "Vietnam", city: "Hanoi", recommended: true }];
-    if (hasHysteria2) nodes.push({ id: "vn-hanoi-2", name: "VN - Hà Nội 2", country: "Vietnam", city: "Hanoi", recommended: false });
-    if (wireGuardProvisioner.catalogConfigured || wireGuardProvisioner.configured) nodes.push({ id: "vn-hanoi-3", name: "VN - Hà Nội 3", country: "Vietnam", city: "Hanoi", recommended: false });
-    if (wireGuardProvisionerHcm.catalogConfigured || wireGuardProvisionerHcm.configured) nodes.push({ id: "vn-hcm-1", name: "VN - HCM", country: "Vietnam", city: "HoChiMinh", recommended: false });
-    if (wireGuardProvisionerSg.catalogConfigured || wireGuardProvisionerSg.configured) nodes.push({ id: "sg-wg-1", name: "SG - Singapore", country: "Singapore", city: "Singapore", recommended: false });
-    if (wireGuardProvisionerHk.catalogConfigured || wireGuardProvisionerHk.configured) nodes.push({ id: "hk-wg-1", name: "HK - Hong Kong", country: "Hong Kong", city: "HongKong", recommended: false });
-    return json(res, 200, { nodes });
+    if (!session) return json(res, 401, { error: "Phi\u00ean kh\u00f4ng h\u1ee3p l\u1ec7." });
+    const opts = { includeMirage: clientSupportsMirage(req) };
+    const nodes = buildVpnNodes(opts);
+    return json(res, 200, { version: vpnNodesVersion(opts), nodes });
   }
 
   async function vpnIssueConfig(req, res) {
@@ -1428,6 +1730,7 @@ function createApp(options) {
     const body = await readBody(req);
     const nodeId = String(body.node_id || "");
     if (nodeId === "vn-hanoi-2" && hasHysteria2) return json(res, 200, { node_id: nodeId, name: "VN - Hà Nội 2", config_url: hysteria2Url });
+    if (nodeId === "hk-mx-1" && hasMirageHk) return json(res, 200, { node_id: nodeId, name: "HK - Hong Kong (MX)", protocol: "mirage", config_url: mirageHkUrl });
     for (const [id, name, provisioner] of [["sg-wg-1", "SG - Singapore (WG)", wireGuardProvisionerSg], ["hk-wg-1", "HK - Hong Kong (WG)", wireGuardProvisionerHk]]) {
       if (nodeId === id && provisioner.configured) {
         const lockKey = `${session.account_id}:${session.device_id}:${nodeId}`;
@@ -1487,9 +1790,14 @@ function createApp(options) {
     }
     if (nodeId !== "vn-hanoi-1") return json(res, 404, { error: "Không tìm thấy máy chủ." });
     if (!Number.isInteger(xui.vpnInboundId) || xui.vpnInboundId < 1) return json(res, 503, { error: "Chưa cấu hình inbound VPN." });
-    const email = `292vpn-${session.account_id}-${session.device_id}`;
-    const existing = db.prepare("SELECT config_url FROM vpn_allocations WHERE account_id=? AND device_id=? AND node_id=? AND revoked_at IS NULL").get(session.account_id, session.device_id, "vn-hanoi-1");
-    if (existing) {
+    const lockKey = `${session.account_id}:${session.device_id}:${nodeId}`;
+    return withVpnProvisionLock(lockKey, async () => {
+      // Re-check the allocation after taking the lock. The panel mutation and
+      // allocation insert must be one serialized/idempotent operation per
+      // account/device/node, just like the WireGuard branches above.
+      const email = `292vpn-${session.account_id}-${session.device_id}`;
+      const existing = db.prepare("SELECT config_url FROM vpn_allocations WHERE account_id=? AND device_id=? AND node_id=? AND revoked_at IS NULL").get(session.account_id, session.device_id, nodeId);
+      if (existing) {
       // Allocation đã lưu có thể thành mồ côi sau khi panel/inbound được cập
       // nhật: database vẫn trả URL cũ trong khi client thật đã bị xoá, và
       // client sẽ "không kết nối được" mãi dù kích hoạt lại bao nhiêu lần.
@@ -1511,17 +1819,18 @@ function createApp(options) {
           if (!migrated) throw Object.assign(new Error("KEY_ENCRYPTION_SECRET chưa được cấu hình để mã hóa VLESS config."), { status: 503 });
           db.prepare("UPDATE vpn_allocations SET config_url=? WHERE account_id=? AND device_id=? AND node_id=?").run(migrated, session.account_id, session.device_id, "vn-hanoi-1");
         }
-        return json(res, 200, { node_id: "vn-hanoi-1", name: "Vietnam - Hanoi", config_url: configUrl });
+          return json(res, 200, { node_id: "vn-hanoi-1", name: "Vietnam - Hanoi", config_url: configUrl });
+        }
       }
-    }
-    await panelRequest("/panel/api/clients/add", "POST", { client: { email, enable: true, expiryTime: new Date(session.expires_at).getTime(), totalGB: 0, limitIp: 0 }, inboundIds: [xui.vpnInboundId] });
-    const links = await panelRequest(`/panel/api/clients/links/${encodeURIComponent(email)}`);
-    const configUrl = Array.isArray(links) ? links.find((item) => typeof item === "string" && item.startsWith("vless://")) : "";
-    if (!configUrl) throw Object.assign(new Error("Panel không trả cấu hình VLESS."), { status: 502 });
-    const encryptedConfigUrl = encryptText(configUrl);
-    if (!encryptedConfigUrl) throw Object.assign(new Error("KEY_ENCRYPTION_SECRET chưa được cấu hình để mã hóa VLESS config."), { status: 503 });
-    db.prepare("INSERT INTO vpn_allocations(account_id,device_id,node_id,config_url,created_at) VALUES(?,?,?,?,?)").run(session.account_id, session.device_id, "vn-hanoi-1", encryptedConfigUrl, nowIso(clock));
-    return json(res, 200, { node_id: "vn-hanoi-1", name: "Vietnam - Hanoi", config_url: configUrl });
+      await panelRequest("/panel/api/clients/add", "POST", { client: { email, enable: true, expiryTime: new Date(session.expires_at).getTime(), totalGB: 0, limitIp: 0 }, inboundIds: [xui.vpnInboundId] });
+      const links = await panelRequest(`/panel/api/clients/links/${encodeURIComponent(email)}`);
+      const configUrl = Array.isArray(links) ? links.find((item) => typeof item === "string" && item.startsWith("vless://")) : "";
+      if (!configUrl) throw Object.assign(new Error("Panel không trả cấu hình VLESS."), { status: 502 });
+      const encryptedConfigUrl = encryptText(configUrl);
+      if (!encryptedConfigUrl) throw Object.assign(new Error("KEY_ENCRYPTION_SECRET chưa được cấu hình để mã hóa VLESS config."), { status: 503 });
+      db.prepare("INSERT INTO vpn_allocations(account_id,device_id,node_id,config_url,created_at) VALUES(?,?,?,?,?)").run(session.account_id, session.device_id, nodeId, encryptedConfigUrl, nowIso(clock));
+      return json(res, 200, { node_id: nodeId, name: "Vietnam - Hanoi", config_url: configUrl });
+    });
   }
 
   // CSRF token được dẫn xuất tất định từ token_hash của session + secret của
@@ -1574,8 +1883,8 @@ function createApp(options) {
       const detailedExpiry = formatDetailedRemainingTime(item.expires_at, clock);
       const isExpired = expiryMs(item.expires_at) <= nowTime;
 
-      return `<tr data-id="${item.id}" data-customer="${escapeHtml(displayName.toLocaleLowerCase("vi"))}" data-search="${search}" data-key-hash="${escapeHtml(item.key_hash)}" data-created="${escapeHtml(item.created_at)}" data-expires="${escapeHtml(item.expires_at)}" data-status="${escapeHtml(item.status)}" data-online="${isOnline ? "true" : "false"}" data-bound="${item.uid ? "true" : "false"}">
-        <td><input type="checkbox" class="row-checkbox" value="${item.id}"></td>
+      return `<tr data-id="${item.id}" data-product="${escapeHtml(item.product || product)}" data-name="${escapeHtml(displayName)}" data-plan="${escapeHtml(item.plan)}" data-note="${escapeHtml(item.note || "")}" data-key-hint="${escapeHtml(item.key_hint)}" data-uid-hint="${escapeHtml(item.uid ? uidHint(item.uid) : "")}" data-last-seen="${escapeHtml(lastSeenFormatted)}" data-enabled="${isEnabled ? "true" : "false"}" data-customer="${escapeHtml(displayName.toLocaleLowerCase("vi"))}" data-search="${search}" data-key-hash="${escapeHtml(item.key_hash)}" data-created="${escapeHtml(item.created_at)}" data-expires="${escapeHtml(item.expires_at)}" data-status="${escapeHtml(item.status)}" data-online="${isOnline ? "true" : "false"}" data-bound="${item.uid ? "true" : "false"}">
+        <td class="select-col"><input type="checkbox" class="row-checkbox" data-select-row="accounts" value="${item.id}"></td>
         <td>
           <div class="action-buttons">
             <button type="button" class="btn-action-icon" data-action="copy" data-id="${item.id}" data-hint="${escapeHtml(item.key_hint)}" title="Copy key đầy đủ">📋</button>
@@ -1606,6 +1915,7 @@ function createApp(options) {
             <strong>${escapeHtml(displayName)}</strong>
             <small class="customer-note" title="${escapeHtml(item.uid || "Chưa bind UID")}">${escapeHtml(item.note || "Không có ghi chú")}</small>
             <small class="key-hint">${escapeHtml(item.key_hint)}</small>
+            ${item.uid ? `<button type="button" class="key-hint" data-copy-key="${escapeHtml(item.uid)}" title="Bấm để copy UID đầy đủ, gửi cho khách đối chiếu khi cần gỡ binding">UID ${escapeHtml(uidHint(item.uid))}</button>` : ""}
           </div>
         </td>
         <td>
@@ -1626,8 +1936,8 @@ function createApp(options) {
       </tr>`;
     }).join("");
 
-     const archivedRows = archivedAccounts.map((item) => `<tr data-search="${escapeHtml(`#${item.id} ${item.name || item.note || ""} ${item.key_hint} ${item.plan} ${item.uid || ""}`.toLocaleLowerCase("vi"))}"><td><div class="account-identity"><span class="account-avatar">${item.id}</span><div><strong>${escapeHtml(item.name || `Account #${item.id}`)}</strong><small class="key-hint">${escapeHtml(item.key_hint)}</small></div></div></td><td><strong>${escapeHtml(item.plan)}</strong><small>${escapeHtml(item.uid ? `UID lịch sử: ${uidHint(item.uid)}` : item.note || "Không có binding")}</small></td><td>${escapeHtml(item.archived_at.replace("T", " ").slice(0, 19))}</td><td><form class="inline-action-form" method="post" action="/admin/accounts/${item.id}/action${productQuery}"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="action" value="restore"><button class="secondary-button" type="submit">Khôi phục</button></form></td></tr>`).join("");
-    const auditRows = audits.map((item) => `<tr data-search="${escapeHtml(`${item.created_at} ${item.event} ${item.account_id || ""} ${item.uid_hint || ""} ${item.detail}`.toLocaleLowerCase("vi"))}"><td>${escapeHtml(item.created_at.replace("T", " ").slice(0, 19))}</td><td><span class="audit-code">${escapeHtml(item.event)}</span></td><td>${escapeHtml(item.account_id || "-")}</td><td class="uid-hint">${escapeHtml(item.uid_hint || "-")}</td><td title="${escapeHtml(item.detail)}">${escapeHtml(item.detail || "-")}</td></tr>`).join("");
+     const archivedRows = archivedAccounts.map((item) => `<tr data-id="${item.id}" data-product="${escapeHtml(item.product || product)}" data-name="${escapeHtml(item.name || `Account #${item.id}`)}" data-key-hint="${escapeHtml(item.key_hint)}" data-plan="${escapeHtml(item.plan)}" data-note="${escapeHtml(item.note || "")}" data-uid-hint="${escapeHtml(item.uid ? uidHint(item.uid) : "")}" data-archived-at="${escapeHtml(item.archived_at)}" data-search="${escapeHtml(`#${item.id} ${item.name || item.note || ""} ${item.key_hint} ${item.plan} ${item.uid || ""}`.toLocaleLowerCase("vi"))}"><td class="select-col"><input type="checkbox" class="row-checkbox" data-select-row="archived" value="${item.id}"></td><td><div class="account-identity"><span class="account-avatar">${item.id}</span><div><strong>${escapeHtml(item.name || `Account #${item.id}`)}</strong><small class="key-hint">${escapeHtml(item.key_hint)}</small></div></div></td><td><strong>${escapeHtml(item.plan)}</strong><small>${escapeHtml(item.uid ? `UID lịch sử: ${uidHint(item.uid)}` : item.note || "Không có binding")}</small></td><td>${escapeHtml(item.archived_at.replace("T", " ").slice(0, 19))}</td><td><form class="inline-action-form" method="post" action="/admin/accounts/${item.id}/action${productQuery}"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="action" value="restore"><button class="secondary-button" type="submit">Khôi phục</button></form></td></tr>`).join("");
+    const auditRows = audits.map((item) => `<tr data-id="${item.id}" data-created="${escapeHtml(item.created_at)}" data-event="${escapeHtml(item.event)}" data-account-id="${escapeHtml(item.account_id ?? "")}" data-uid-hint="${escapeHtml(item.uid_hint || "")}" data-detail="${escapeHtml(item.detail || "")}" data-search="${escapeHtml(`${item.created_at} ${item.event} ${item.account_id || ""} ${item.uid_hint || ""} ${item.detail}`.toLocaleLowerCase("vi"))}"><td class="select-col"><input type="checkbox" class="row-checkbox" data-select-row="audit" value="${item.id}"></td><td>${escapeHtml(item.created_at.replace("T", " ").slice(0, 19))}</td><td><span class="audit-code">${escapeHtml(item.event)}</span></td><td>${escapeHtml(item.account_id || "-")}</td><td class="uid-hint">${escapeHtml(item.uid_hint || "-")}</td><td title="${escapeHtml(item.detail)}">${escapeHtml(item.detail || "-")}</td></tr>`).join("");
     const copyAction = copyKey ? `<button class="copy-key" type="button" data-copy-key="${escapeHtml(copyKey)}">Copy key</button>` : "";
     const replacements = {
        "{{CSRF}}": csrf,
@@ -1642,8 +1952,8 @@ function createApp(options) {
        "{{ZPOOL_COUNT}}": String(productCounts["292zm"] || 0),
        "{{VPN_COUNT}}": String(productCounts["292vpn"] || 0),
       "{{ROWS}}": rows || '<tr class="empty-row"><td colspan="9"><strong>Chưa có account</strong><span>Tạo key đầu tiên để bắt đầu.</span></td></tr>',
-      "{{ARCHIVED_ROWS}}": archivedRows || '<tr class="empty-row"><td colspan="4"><strong>Chưa có key lưu trữ</strong><span>Account được archive sẽ xuất hiện tại đây.</span></td></tr>',
-      "{{AUDIT_ROWS}}": auditRows || '<tr class="empty-row"><td colspan="5"><strong>Chưa có audit</strong><span>Sự kiện hệ thống sẽ xuất hiện tại đây.</span></td></tr>',
+      "{{ARCHIVED_ROWS}}": archivedRows || '<tr class="empty-row"><td colspan="5"><strong>Chưa có key lưu trữ</strong><span>Account được archive sẽ xuất hiện tại đây.</span></td></tr>',
+      "{{AUDIT_ROWS}}": auditRows || '<tr class="empty-row"><td colspan="6"><strong>Chưa có audit</strong><span>Sự kiện hệ thống sẽ xuất hiện tại đây.</span></td></tr>',
       "{{MESSAGE}}": escapeHtml(message),
       "{{MESSAGE_TEXT}}": escapeHtml(message),
       "{{MESSAGE_ACTION}}": copyAction,
@@ -1693,6 +2003,25 @@ function createApp(options) {
       if (req.method === "GET" && url.pathname === "/dashboard-cache.js") {
         const data = Buffer.from(dashboardCacheJs); res.writeHead(200, { "content-type": "application/javascript; charset=utf-8", "content-length": data.length, "cache-control": "no-store", "x-content-type-options": "nosniff" }); return res.end(data);
       }
+      if (req.method === "GET" && url.pathname === "/gpm.css") {
+        const data = Buffer.from(gpmCss); res.writeHead(200, { "content-type": "text/css; charset=utf-8", "content-length": data.length, "cache-control": "no-store", "x-content-type-options": "nosniff" }); return res.end(data);
+      }
+      if (req.method === "GET" && url.pathname === "/gpm.js") {
+        const data = Buffer.from(gpmJs); res.writeHead(200, { "content-type": "application/javascript; charset=utf-8", "content-length": data.length, "cache-control": "no-store", "x-content-type-options": "nosniff" }); return res.end(data);
+      }
+      if (req.method === "GET" && url.pathname === "/gpm-icons.js") {
+        const data = Buffer.from(gpmIconsJs); res.writeHead(200, { "content-type": "application/javascript; charset=utf-8", "content-length": data.length, "cache-control": "no-store", "x-content-type-options": "nosniff" }); return res.end(data);
+      }
+      // GPM có giao diện riêng (master-detail theo mẫu license_detail_gpm_login);
+      // dùng chung CSP + phiên admin với các trang khác.
+      if (req.method === "GET" && url.pathname === "/admin/gpm") {
+        const session = adminSession(req); if (!session) return redirect(res, "/admin/login");
+        const csrf = issueCsrf(session);
+        const html = gpmHtml.replace(/\{\{CSRF\}\}/g, escapeHtml(csrf));
+        const data = Buffer.from(html);
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-length": data.length, "cache-control": "no-store", "content-security-policy": "default-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", "x-content-type-options": "nosniff" });
+        return res.end(data);
+      }
       if (req.method === "GET" && url.pathname === "/admin/login") {
         const data = Buffer.from(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><link rel="stylesheet" href="/admin.css"><title>Đăng nhập Zpool Account Manager</title></head><body class="login"><form class="login-card" method="post"><div class="login-brand"><span class="brand-mark">Z</span><div><strong>Zpool Account Manager</strong><small>Server console</small></div></div><p class="eyebrow">SECURE ADMIN ACCESS</p><h1>Đăng nhập quản trị</h1><p>Nhập mật khẩu quản trị để truy cập account server.</p><label><span>Mật khẩu</span><input name="password" type="password" minlength="12" required autofocus autocomplete="current-password"></label><button class="primary-button" type="submit">Đăng nhập</button></form></body></html>`); res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-length": data.length, "cache-control": "no-store" }); return res.end(data);
       }
@@ -1735,13 +2064,44 @@ function createApp(options) {
         requireAdmin(req);
         return json(res, 200, { worker: { ...gpmWorker } });
       }
+      if (url.pathname === "/admin/telegram/worker" && req.method === "GET") {
+        requireAdmin(req);
+        return json(res, 200, { worker: { ...telegramWorker }, config: { enabled: telegramWorker.enabled, remindDays: telegram.remindDays, intervalMs: telegram.intervalMs, autoDiscover: telegram.autoDiscover, chatConfigured: Boolean(telegram.chatId) } });
+      }
+      if (url.pathname === "/admin/telegram/run" && req.method === "POST") {
+        const session = requireAdmin(req); const body = await readBody(req); requireCsrf(req, session, body);
+        await runTelegramWorker();
+        audit("admin_telegram_run", null, "", `sent=${telegramWorker.sent};failed=${telegramWorker.failed}`);
+        return json(res, 200, { worker: { ...telegramWorker } });
+      }
+      if (url.pathname === "/admin/telegram/test" && req.method === "POST") {
+        const session = requireAdmin(req); const body = await readBody(req); requireCsrf(req, session, body);
+        const chatId = telegramChatId();
+        if (!chatId) throw Object.assign(new Error("Chưa có Chat ID Telegram. Nhắn /start cho bot trước."), { status: 409 });
+        const now = gmt7Parts(clock()).label;
+        const result = await telegramClient.send(`🔔 <b>Test thông báo</b>\nWorker nhắc hạn hoạt động bình thường.\nThời điểm: ${telegramHtml(now)}`, chatId);
+        audit("admin_telegram_test", null, "", `message=${result?.message_id || ""}`);
+        return json(res, 200, { ok: true, messageId: result?.message_id || null });
+      }
       if (url.pathname === "/admin/gpm/licenses" && req.method === "GET") {
         requireAdmin(req);
         if (!gpm.configured) return json(res, 200, { configured: false, reason: gpm.reason, licenses: [], worker: { ...gpmWorker } });
         const data = await gpmRequest("/licenses");
         const list = Array.isArray(data) ? data : data?.data || data?.licenses || data?.items;
         if (!Array.isArray(list)) throw Object.assign(new Error("GPM trả danh sách license không hợp lệ."), { status: 502 });
-        return json(res, 200, { configured: true, licenses: list.map(projectGpmLicense).filter(Boolean), worker: { ...gpmWorker } });
+        // GPM /licenses chỉ trả hasSubLicenses (không có số lượng, cũng không
+        // hỗ trợ include) nên phải hỏi chi tiết để đếm. Cache 60s để trang chủ
+        // không bắn N request mỗi lần tải/làm mới.
+        const licenses = [];
+        for (const item of list) {
+          const projected = projectGpmLicense(item);
+          if (!projected) continue;
+          if (!projected.subLicenseCount && projected.hasSubLicenses) {
+            projected.subLicenseCount = await gpmSubLicenseCount(projected.uuid);
+          }
+          licenses.push(projected);
+        }
+        return json(res, 200, { configured: true, licenses, worker: { ...gpmWorker } });
       }
       const gpmLicenseMatch = url.pathname.match(/^\/admin\/gpm\/licenses\/([0-9a-f-]+)$/i);
       if (gpmLicenseMatch && req.method === "GET") {
@@ -1753,8 +2113,13 @@ function createApp(options) {
         const session = requireAdmin(req); const body = await readBody(req); requireCsrf(req, session, body); const uuid = gpmUuid(gpmResetMatch[1]);
         const note = text(body.note || "", 0, 300, "Note");
         await gpmRequest(`/licenses/${uuid}/reset-devices`, "POST", note ? { note } : {});
-        audit("admin_gpm_reset_devices", null, "", `license=${uuid};note=${note ? "provided" : "empty"}`);
-        return json(res, 200, { ok: true });
+        // Clear thiết bị = trả slot về trạng thái key trắng chưa active: xóa hẳn
+        // term local (tên khách, starts_at, expires_at, auto-renew) để sub-license
+        // quay về "Chưa đặt lịch" thay vì còn dấu hạn cũ.
+        const cleared = db.prepare("DELETE FROM gpm_sub_license_terms WHERE license_uuid=?").run(uuid);
+        gpmSubCountCache.delete(uuid);
+        audit("admin_gpm_reset_devices", null, "", `license=${uuid};note=${note ? "provided" : "empty"};clearedSubs=${Number(cleared.changes) || 0}`);
+        return json(res, 200, { ok: true, clearedSubLicenses: Number(cleared.changes) || 0 });
       }
       const gpmSubMatch = url.pathname.match(/^\/admin\/gpm\/licenses\/([0-9a-f-]+)\/sub-licenses$/i);
       if (gpmSubMatch && req.method === "POST") {
@@ -1762,7 +2127,7 @@ function createApp(options) {
         const termDays = body.termDays === undefined ? null : positiveInt(body.termDays, 1, 3650, "Term days");
         const result = await gpmRequest(`/licenses/${uuid}/sub-licenses`, "POST", { quantity });
         audit("admin_gpm_create_sub_licenses", null, "", `license=${uuid};quantity=${quantity}`);
-        const list = Array.isArray(result) ? result : result?.subLicenses;
+        const list = Array.isArray(result) ? result : result?.subLicenses || result?.createdSubLicenses;
         if (!Array.isArray(list)) throw Object.assign(new Error("GPM trả danh sách sub-license không hợp lệ."), { status: 502 });
         if (termDays) {
           const startsAt = nowIso(clock); const expiresAt = new Date(clock() + termDays * 86400000).toISOString();
@@ -1804,13 +2169,34 @@ function createApp(options) {
         audit("admin_gpm_exchange_sub_license", null, "", `license=${parentUuid};sub=${childUuid}`);
         return json(res, 200, { license: projectGpmDetail(refreshed) });
       }
-      const gpmSubResetMatch = url.pathname.match(/^\/admin\/gpm\/licenses\/([0-9a-f-]+)\/sub-licenses\/([0-9a-f-]+)\/reset-devices$/i);
-      if (gpmSubResetMatch && req.method === "POST") {
-        const session = requireAdmin(req); const body = await readBody(req); requireCsrf(req, session, body); const parentUuid = gpmUuid(gpmSubResetMatch[1]); const childUuid = gpmUuid(gpmSubResetMatch[2]);
-        await requireGpmChild(parentUuid, childUuid);
-        await gpmRequest(`/licenses/sub-licenses/${encodeURIComponent(childUuid)}/reset-devices`, "POST", body.note ? { note: text(body.note, 0, 300, "Note") } : {});
-        audit("admin_gpm_reset_sub_devices", null, "", `license=${parentUuid};sub=${childUuid}`);
+      // GPM không có endpoint reset thiết bị ở cấp sub-license (404 route).
+      // "Clear" một sub = xóa toàn bộ dữ liệu thuê local (tên khách, lịch,
+      // auto-renew, note) + exchange key để key cũ chết, trả slot về trạng
+      // thái trắng như lúc chưa gán thuê.
+      const gpmSubClearMatch = url.pathname.match(/^\/admin\/gpm\/licenses\/([0-9a-f-]+)\/sub-licenses\/([0-9a-f-]+)\/clear$/i);
+      if (gpmSubClearMatch && req.method === "POST") {
+        const session = requireAdmin(req); const body = await readBody(req); requireCsrf(req, session, body);
+        const parentUuid = gpmUuid(gpmSubClearMatch[1]); const childUuid = gpmUuid(gpmSubClearMatch[2]);
+        const { child } = await requireGpmChild(parentUuid, childUuid);
+        const availability = gpmExchangeAvailability(child?.lastDevicesResetAt);
+        if (!availability.canExchange) {
+          throw Object.assign(new Error(`GPM giới hạn làm mới key 72 giờ. Còn trong cooldown đến ${availability.exchangeAvailableAt}.`), { status: 409 });
+        }
+        await gpmRequest(`/licenses/sub-licenses/${encodeURIComponent(childUuid)}/exchange`, "POST", {});
+        await gpmRequest(`/licenses/sub-licenses/${encodeURIComponent(childUuid)}/note`, "PATCH", { note: null });
+        db.prepare("DELETE FROM gpm_sub_license_terms WHERE sub_license_uuid=?").run(childUuid);
+        gpmSubCountCache.delete(parentUuid);
+        audit("admin_gpm_clear_sub_license", null, "", `license=${parentUuid};sub=${childUuid}`);
         return json(res, 200, { ok: true, license: projectGpmDetail(await gpmLicenseDetail(parentUuid)) });
+      }
+      const gpmSubNoteMatch = url.pathname.match(/^\/admin\/gpm\/licenses\/([0-9a-f-]+)\/sub-licenses\/([0-9a-f-]+)\/note$/i);
+      if (gpmSubNoteMatch && req.method === "PATCH") {
+        const session = requireAdmin(req); const body = await readBody(req); requireCsrf(req, session, body); const parentUuid = gpmUuid(gpmSubNoteMatch[1]); const childUuid = gpmUuid(gpmSubNoteMatch[2]);
+        const note = text(body.note || "", 0, 300, "Note");
+        await requireGpmChild(parentUuid, childUuid);
+        await gpmRequest(`/licenses/sub-licenses/${encodeURIComponent(childUuid)}/note`, "PATCH", { note: note || null });
+        audit("admin_gpm_update_sub_note", null, "", `license=${parentUuid};sub=${childUuid};note=${note ? "provided" : "cleared"}`);
+        return json(res, 200, { ok: true, note, license: projectGpmDetail(await gpmLicenseDetail(parentUuid)) });
       }
       const gpmSubAllMatch = url.pathname.match(/^\/admin\/gpm\/licenses\/([0-9a-f-]+)\/sub-licenses\/all$/i);
       if (gpmSubAllMatch && req.method === "DELETE") {
@@ -1998,8 +2384,84 @@ function createApp(options) {
       if (url.pathname === "/admin/proton/export.json" && req.method === "GET") {
         requireAdmin(req); const rentals = db.prepare("SELECT * FROM proton_rentals ORDER BY session_uid").all().map(safeProtonRental); return json(res, 200, { rentals });
       }
+      if (url.pathname === "/admin/accounts/export.csv" && req.method === "GET") {
+        requireAdmin(req);
+        const productParam = url.searchParams.get("product");
+        const archivedParam = url.searchParams.get("archived");
+        const idsParam = url.searchParams.get("ids");
+        const conditions = [];
+        const params = [];
+        if (productParam === "292zm" || productParam === "292vpn") {
+          conditions.push("a.product = ?");
+          params.push(productParam);
+        }
+        if (archivedParam === "1" || archivedParam === "true") {
+          conditions.push("a.archived_at IS NOT NULL");
+        } else if (archivedParam !== "all") {
+          conditions.push("a.archived_at IS NULL");
+        }
+        if (idsParam !== null) {
+          const ids = idsParam.split(",").map((part) => part.trim()).filter((part) => /^\d+$/.test(part)).map((part) => Number(part)).filter((num) => Number.isSafeInteger(num) && num > 0);
+          if (!ids.length) {
+            conditions.push("1 = 0");
+          } else {
+            conditions.push(`a.id IN (${ids.map(() => "?").join(",")})`);
+            params.push(...ids);
+          }
+        }
+        const whereSql = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+        const rows = db.prepare(`SELECT a.id, a.product, a.name, a.plan, a.note, a.status, a.enabled, a.created_at, a.expires_at, a.archived_at, k.full_key, k.key_hint, d.uid, d.last_seen_at
+          FROM accounts a JOIN account_keys k ON k.account_id = a.id
+          LEFT JOIN devices d ON d.account_id = a.id AND d.id = (SELECT MAX(id) FROM devices WHERE account_id = a.id)
+          ${whereSql} ORDER BY a.id DESC`).all(...params);
+        const csvEscape = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+        const csvLines = [
+          ["ID", "Sản phẩm", "Tên khách hàng", "Key", "Gói", "Ghi chú", "Trạng thái", "Đang bật", "UID", "Truy cập cuối", "Ngày tạo", "Hết hạn", "Lưu trữ lúc"].map(csvEscape).join(","),
+          ...rows.map((row) => [
+            row.id,
+            row.product || "292zm",
+            row.name || `Account #${row.id}`,
+            decryptText(row.full_key) || row.key_hint || "",
+            row.plan || "",
+            row.note || "",
+            row.status || "",
+            row.enabled === 0 ? "Tắt" : "Bật",
+            row.uid || "",
+            row.last_seen_at || "",
+            row.created_at || "",
+            row.expires_at || "",
+            row.archived_at || "",
+          ].map(csvEscape).join(",")),
+        ];
+        const data = Buffer.from("\uFEFF" + csvLines.join("\r\n"), "utf8");
+        res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": "attachment; filename=accounts-export.csv", "content-length": data.length, "cache-control": "no-store" });
+        return res.end(data);
+      }
       if (url.pathname === "/admin/proton/export.csv" && req.method === "GET") {
-        requireAdmin(req); const rows = db.prepare("SELECT * FROM proton_rentals ORDER BY session_uid").all(); const csv = ["sessionUid,accountId,customer,phone,note,expiresAt", ...rows.map((row) => [row.session_uid, row.account_id ?? "", row.customer, row.phone, row.note, row.expires_at || ""].map((value) => `"${String(value).replaceAll('"', '""')}"`).join(","))].join("\n"); const data = Buffer.from(csv); res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": "attachment; filename=proton-rentals.csv", "content-length": data.length, "cache-control": "no-store" }); return res.end(data);
+        requireAdmin(req);
+        const accountIdParam = url.searchParams.get("accountId");
+        const uidsParam = url.searchParams.get("uids");
+        const conditions = [];
+        const params = [];
+        if (accountIdParam && /^\d+$/.test(accountIdParam.trim())) {
+          conditions.push("account_id = ?");
+          params.push(Number(accountIdParam.trim()));
+        }
+        if (uidsParam !== null) {
+          const uids = uidsParam.split(",").map((part) => part.trim()).filter(Boolean);
+          if (!uids.length) {
+            conditions.push("1 = 0");
+          } else {
+            conditions.push(`session_uid IN (${uids.map(() => "?").join(",")})`);
+            params.push(...uids);
+          }
+        }
+        const whereSql = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+        const rows = db.prepare(`SELECT * FROM proton_rentals ${whereSql} ORDER BY session_uid`).all(...params);
+        const csv = ["sessionUid,accountId,customer,phone,note,expiresAt", ...rows.map((row) => [row.session_uid, row.account_id ?? "", row.customer, row.phone, row.note, row.expires_at || ""].map((value) => `"${String(value).replaceAll('"', '""')}"`).join(","))].join("\n");
+        const data = Buffer.from("\uFEFF" + csv, "utf8");
+        res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": "attachment; filename=proton-rentals.csv", "content-length": data.length, "cache-control": "no-store" });
+        return res.end(data);
       }
       if (url.pathname === "/admin/proton/import" && req.method === "POST") {
         const session = requireAdmin(req); if (String(req.headers["content-type"] || "").split(";", 1)[0] !== "application/json") throw Object.assign(new Error("Import Proton chỉ nhận application/json."), { status: 415 }); const body = await readBody(req); requireCsrf(req, session, body); const rentals = Array.isArray(body) ? body : body?.rentals; if (!Array.isArray(rentals)) throw Object.assign(new Error("Import phải là array hoặc object rentals."), { status: 400 }); const overwrite = body && !Array.isArray(body) && body.overwrite === true; const result = { scanned: rentals.length, imported: 0, skipped: 0, failed: 0 };

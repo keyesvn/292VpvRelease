@@ -68,6 +68,7 @@ const disabledNodes = [];
 if (!process.env.VPN_PANEL_API_URL && !process.env["292VPN_PANEL_API_URL"]) disabledNodes.push("vn-hanoi-1: thiếu VPN_PANEL_API_URL (X-UI panel)");
 else if (!(Number(process.env.VPN_VPN_INBOUND_ID || process.env["292VPN_VPN_INBOUND_ID"]) >= 1)) disabledNodes.push("vn-hanoi-1: thiếu VPN_VPN_INBOUND_ID");
 if (!process.env.VPN_HYSTERIA2_URL && !process.env["292VPN_HYSTERIA2_URL"]) disabledNodes.push("vn-hanoi-2: thiếu VPN_HYSTERIA2_URL");
+if (!process.env.VPN_MIRAGE_URL_HK && !process.env["292VPN_MIRAGE_URL_HK"]) disabledNodes.push("hk-mx-1: thiếu VPN_MIRAGE_URL_HK");
 if (!wireGuardProvisionerSg.configured) disabledNodes.push("sg-wg-1: thiếu VPN_WIREGUARD_*_SG");
 if (!wireGuardProvisionerHk.configured) disabledNodes.push("hk-wg-1: thiếu VPN_WIREGUARD_*_HK");
 if (!wireGuardProvisioner.configured) disabledNodes.push("vn-hanoi-3: thiếu VPN_WIREGUARD_* (host/endpoint/public key/identity)");
@@ -80,6 +81,7 @@ const server = http.createServer(createApp({
   trustProxy: process.env.TRUST_PROXY === "1",
   dockerGateway,
   hysteria2Url: process.env.VPN_HYSTERIA2_URL || process.env["292VPN_HYSTERIA2_URL"] || "",
+  mirageHkUrl: process.env.VPN_MIRAGE_URL_HK || process.env["292VPN_MIRAGE_URL_HK"] || "",
   wireGuardProvisioner: wireGuardProvisioner,
   wireGuardProvisionerHcm: wireGuardProvisionerHcm,
   wireGuardProvisionerSg,
@@ -124,6 +126,15 @@ const server = http.createServer(createApp({
     })(),
     refreshTimeoutMs: Number(process.env.PROTON_REFRESH_TIMEOUT_MS) || 120000,
     timeoutMs: Number(process.env.PROTON_TIMEOUT_MS) || undefined,
+  },
+  telegram: {
+    token: process.env.TELEGRAM_BOT_TOKEN || "",
+    chatId: process.env.TELEGRAM_CHAT_ID || "",
+    adminUserId: process.env.TELEGRAM_ADMIN_USER_ID || "",
+    intervalMs: Number(process.env.TELEGRAM_REMINDER_INTERVAL_MS) || undefined,
+    remindDays: Number(process.env.TELEGRAM_REMIND_DAYS) || undefined,
+    autoDiscover: process.env.TELEGRAM_AUTO_DISCOVER !== "0",
+    enabled: process.env.TELEGRAM_REMINDER_ENABLED !== "0",
   },
 }));
 server.listen(port, "0.0.0.0", () => console.log(`Account server listening on ${port}`));
