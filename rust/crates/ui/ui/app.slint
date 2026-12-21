@@ -1,0 +1,2787 @@
+// 292VPN Desktop — Obsidian Pulse (V1).
+//
+// 1:1 visual port of `292vpn (2).html` (395x650 compact desktop window, dark &
+// light themes, Quantum Cipher Handshake power squircle, breathing glow, live
+// sparkline, 4-tab bottom navigation, and floating toast) wired strictly to the
+// real `292vpn-svc` IPC v2 API (`Snapshot`, `Event`, `Command`).
+
+import { ScrollView } from "std-widgets.slint";
+import "assets/fonts/Inter-Regular.otf";
+import "assets/fonts/Inter-Medium.otf";
+import "assets/fonts/Inter-SemiBold.otf";
+import "assets/fonts/Inter-Bold.otf";
+
+export struct ServerItem {
+    id: string,
+    code: string,
+    name: string,
+    sub: string,
+    protocol: string,
+    ping: int,
+    recommended: bool,
+    selected: bool,
+}
+
+export struct AppItem {
+    value: string,
+    label: string,
+    detail: string,
+    path: bool,
+}
+
+export struct RunningAppItem {
+    name: string,
+    detail: string,
+    selected: bool,
+}
+
+export global Palette {
+    in-out property <bool> light: false;
+
+    // Exact surface ramp from `292vpn (2).html`
+    out property <color> surface: light ? #f4f7f5 : #070a08;
+    out property <color> chrome: light ? #ffffff : #090f0c;
+    out property <color> card: light ? #ffffff : #0d1410;
+    out property <color> handshake-bg: light ? #ffffff : #0b1510;
+    out property <color> hover-chrome: light ? #e6ebe8 : #ffffff1a;
+
+    // Accent emerald ramp
+    out property <color> accent: light ? #059669 : #34d399;
+    out property <color> accent-mid: light ? #059669 : #10b981;
+    out property <color> accent-hi: light ? #10b981 : #34d399;
+    out property <color> accent-deep: light ? #047857 : #059669;
+    out property <color> accent-text: light ? #059669 : #6ee7b7;
+    out property <color> on-accent: light ? #ffffff : #000000;
+    out property <color> on-accent-dim: light ? #ffffffd9 : #000000d9;
+
+    // Text ramp
+    out property <color> text-main: light ? #111815 : #ffffff;
+    out property <color> text-dim: light ? #4b5c53 : #a1a1aa;
+    out property <color> text-faint: light ? #4b5c53 : #71717a;
+    out property <color> text-sub-green: light ? #4b5c53 : #d1fae580;
+    out property <color> text-plan-sub: light ? #4b5c53 : #d1fae5b3;
+
+    // Semantic accents
+    out property <color> warn: light ? #d97706 : #f59e0b;
+    out property <color> warn-text: light ? #b45309 : #fcd34d;
+    out property <color> warn-bg: light ? #f59e0b1a : #f59e0b1a;
+    out property <color> warn-border: light ? #f59e0b59 : #f59e0b59;
+    out property <color> orange: light ? #ea580c : #fb923c;
+    out property <color> danger: light ? #ef4444 : #f87171;
+    out property <color> danger-text: light ? #b91c1c : #fca5a5;
+    out property <color> danger-bg: light ? #ef44441a : #f871711a;
+    out property <color> danger-border: light ? #ef44444d : #f871714d;
+
+    // Borders & fills
+    out property <color> shell-border: light ? #dce5df : #10b98133;
+    out property <color> chrome-border: light ? #dce5df : #10b98126;
+    out property <color> line: light ? #dce5df : #10b98126;
+    out property <color> line-med: light ? #dce5df : #10b98133;
+    out property <color> line-strong: light ? #dce5df : #10b9814d;
+    out property <color> hairline: light ? #dce5df : #10b9811a;
+    out property <color> accent-chip: light ? #10b9811a : #10b98126;
+    out property <color> accent-chip-border: light ? #05966933 : #10b98140;
+    out property <color> accent-soft: light ? #10b98110 : #10b98114;
+    out property <color> accent-soft-2: light ? #10b9811a : #10b98126;
+    out property <color> pill-conn-border: light ? #0596694d : #10b98166;
+    out property <color> pill-idle-bg: light ? #ffffff : #ffffff0d;
+    out property <color> pill-idle-border: light ? #dce5df : #ffffff1a;
+    out property <color> pill-idle-dot: light ? #a1a1aa : #71717a;
+    out property <color> track-off: light ? #cbd5cf : #3f3f46;
+    out property <color> seg-off-bg: light ? #f4f7f5 : #00000066;
+    out property <color> plan-from: light ? #10b98126 : #10b98140;
+    out property <color> plan-border: light ? #0596694d : #34d39959;
+    out property <color> card-shadow: light ? #11181512 : #00000000;
+    out property <color> toast-bg: light ? #fffffff2 : #07110bf2;
+    out property <color> toast-text: light ? #111815 : #d1fae5;
+    out property <color> toast-warn-text: light ? #b45309 : #fde68a;
+}
+
+/// 44x24px pill toggle switch matching `292vpn (2).html` (`w-11 h-6`).
+component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    background: checked ? Palette.accent-mid : Palette.track-off;
+    animate background { duration: 150ms; }
+
+    Rectangle {
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        y: 2px;
+        x: checked ? 22px : 2px;
+        background: #ffffff;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-blur: 3px;
+        drop-shadow-color: #0000002e;
+        animate x {
+            duration: 150ms;
+            easing: ease-out;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled(!root.checked);
+        }
+    }
+}
+
+/// Single settings toggle card matching `292vpn (2).html` (`p-3.5 rounded-xl`).
+component SettingCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    border-radius: 12px;
+    background: Palette.card;
+    border-width: 1px;
+    border-color: Palette.line;
+    drop-shadow-offset-y: Palette.light ? 1px : 0px;
+    drop-shadow-blur: Palette.light ? 3px : 0px;
+    drop-shadow-color: Palette.card-shadow;
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 10px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: root.title;
+                color: Palette.text-main;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.subtitle;
+                color: Palette.text-dim;
+                font-size: 10px;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            ToggleSwitch {
+                checked: root.checked;
+                toggled(v) => {
+                    root.toggled(v);
+                }
+            }
+        }
+    }
+}
+
+/// Server list item matching `292vpn (2).html` (`p-3 rounded-xl`).
+component ServerRow inherits Rectangle {
+    in property <ServerItem> item;
+    callback picked(string);
+
+    border-radius: 12px;
+    background: item.selected ? Palette.accent-soft-2 : Palette.card;
+    border-width: 1px;
+    border-color: item.selected ? Palette.accent : (ta.has-hover ? Palette.line-strong : Palette.line);
+    drop-shadow-offset-y: (!item.selected && Palette.light) ? 1px : 0px;
+    drop-shadow-blur: (!item.selected && Palette.light) ? 3px : 0px;
+    drop-shadow-color: Palette.card-shadow;
+    animate border-color { duration: 150ms; }
+    animate background { duration: 150ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.picked(item.id);
+        }
+    }
+
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 12px;
+
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 8px;
+                background: item.selected ? Palette.accent : Palette.accent-chip;
+                Text {
+                    text: item.code;
+                    color: item.selected ? Palette.on-accent : Palette.accent;
+                    font-size: 12px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    Text {
+                        text: item.name;
+                        color: Palette.text-main;
+                        font-size: 12px;
+                        font-weight: 600;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    if item.protocol != "": Rectangle {
+                        height: 16px;
+                        border-radius: 4px;
+                        background: item.selected ? Palette.accent : Palette.seg-off-bg;
+                        border-width: 1px;
+                        border-color: item.selected ? Palette.accent : Palette.line-med;
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 5px;
+                            Text {
+                                text: item.protocol;
+                                color: item.selected ? Palette.on-accent : Palette.text-dim;
+                                font-size: 9px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    if item.recommended: Rectangle {
+                        height: 16px;
+                        border-radius: 4px;
+                        background: Palette.accent-chip;
+                        border-width: 1px;
+                        border-color: Palette.accent-chip-border;
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 5px;
+                            Text {
+                                text: "Đề xuất";
+                                color: Palette.accent-text;
+                                font-size: 9px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                if item.sub != "": Text {
+                    text: item.sub;
+                    color: Palette.text-dim;
+                    font-size: 10px;
+                    overflow: elide;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            if item.ping > 0: Text {
+                text: item.ping + " ms";
+                color: item.ping < 50 ? Palette.accent : (item.ping < 120 ? Palette.warn : Palette.orange);
+                font-size: 12px;
+                font-weight: 700;
+            }
+            if item.ping <= 0 && item.selected: Text {
+                text: "Đang chọn";
+                color: Palette.accent;
+                font-size: 10px;
+                font-weight: 700;
+            }
+            if item.ping <= 0 && !item.selected: Text {
+                text: "›";
+                color: Palette.text-dim;
+                font-size: 16px;
+                font-weight: 600;
+            }
+        }
+    }
+}
+
+/// Selected split-tunnel entry inside App Picker.
+component AppRow inherits Rectangle {
+    in property <AppItem> item;
+    callback removed(string);
+
+    min-height: 40px;
+    border-radius: 10px;
+    background: Palette.card;
+    border-width: 1px;
+    border-color: Palette.line;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        spacing: 8px;
+
+        Rectangle {
+            width: 38px;
+            height: 20px;
+            border-radius: 5px;
+            background: item.path ? Palette.seg-off-bg : Palette.accent-chip;
+            border-width: 1px;
+            border-color: item.path ? Palette.line : Palette.accent-chip-border;
+            Text {
+                text: item.path ? "Đ.DẪN" : "EXE";
+                color: item.path ? Palette.text-dim : Palette.accent;
+                font-size: 8px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: item.label;
+                color: Palette.text-main;
+                font-size: 11px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if item.detail != "": Text {
+                text: item.detail;
+                color: Palette.text-dim;
+                font-size: 9px;
+                overflow: elide;
+            }
+        }
+
+        Rectangle {
+            width: 38px;
+            height: 24px;
+            border-radius: 6px;
+            background: rm.has-hover ? Palette.danger-bg : transparent;
+            border-width: 1px;
+            border-color: rm.has-hover ? Palette.danger-border : Palette.line;
+            rm := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.removed(item.value);
+                }
+            }
+            Text {
+                text: "Bỏ";
+                color: rm.has-hover ? Palette.danger-text : Palette.text-dim;
+                font-size: 10px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+/// Candidate running process row inside App Picker.
+component RunningAppRow inherits Rectangle {
+    in property <RunningAppItem> item;
+    callback toggled(string);
+
+    min-height: 42px;
+    border-radius: 10px;
+    background: item.selected ? Palette.accent-soft-2 : (ta.has-hover ? Palette.accent-soft : Palette.card);
+    border-width: 1px;
+    border-color: item.selected ? Palette.accent : (ta.has-hover ? Palette.line-strong : Palette.line);
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled(item.name);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        spacing: 10px;
+
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: 5px;
+            background: item.selected ? Palette.accent : transparent;
+            border-width: 1.5px;
+            border-color: item.selected ? Palette.accent : Palette.line-strong;
+            if item.selected: Path {
+                x: 3px;
+                y: 3px;
+                width: 12px;
+                height: 12px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M5 13 L10 18 L19 7";
+                stroke: Palette.on-accent;
+                stroke-width: 3px;
+                stroke-line-cap: round;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: item.name;
+                color: Palette.text-main;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if item.detail != "": Text {
+                text: item.detail;
+                color: Palette.text-dim;
+                font-size: 9px;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            text: item.selected ? "Đã chọn" : "Chọn";
+            color: item.selected ? Palette.accent : Palette.text-dim;
+            font-size: 10px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// Bottom navigation button matching `292vpn (2).html` (`h-[58px]`, top 2.5px bar).
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> active: false;
+    callback pressed();
+
+    background: active ? Palette.accent-soft : transparent;
+    animate background { duration: 150ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.pressed();
+        }
+    }
+
+    if active: Rectangle {
+        x: 12px;
+        y: 0px;
+        width: parent.width - 24px;
+        height: 2.5px;
+        border-bottom-left-radius: 3px;
+        border-bottom-right-radius: 3px;
+        background: Palette.accent;
+    }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+
+        HorizontalLayout {
+            alignment: center;
+            Path {
+                width: 16px;
+                height: 16px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon;
+                stroke: active ? Palette.accent : (ta.has-hover ? Palette.text-main : Palette.text-faint);
+                stroke-width: 2px;
+                stroke-line-cap: round;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: active ? Palette.accent : (ta.has-hover ? Palette.text-main : Palette.text-faint);
+            font-size: 10px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+/// Center 136x136 Squircle Power Button with full CSS effects from `292vpn (2).html`:
+/// - Idle: minimal flat squircle + hover emerald glow
+/// - Busy: Quantum Cipher Handshake (2 sonar rings, 4 target-lock corner brackets,
+///   5 staggered cipher equalizer bars, horizontal laser scanline)
+/// - Connected: dual-layer breathing shadow (dark) / spread halo + lift shadow (light)
+component PowerSquircle inherits Rectangle {
+    in property <bool> connected: false;
+    in property <bool> busy: false;
+    in property <string> uptime: "00:00:00";
+    in property <float> pulse: 0.0;
+    in property <float> bar1: 0.5;
+    in property <float> bar2: 0.5;
+    in property <float> bar3: 0.5;
+    in property <float> bar4: 0.5;
+    in property <float> bar5: 0.5;
+    in property <float> laser-pos: 0.5;
+    in property <float> sonar1: 0.0;
+    in property <float> sonar2: 0.5;
+    in property <float> bracket-phase: 0.5;
+    callback clicked();
+
+    // Stage wide enough for 1.42x sonar ring (193px) and outer glow without clipping.
+    width: 210px;
+    height: 176px;
+    background: transparent;
+
+    // ---- 1. BUSY: QUANTUM CIPHER HANDSHAKE --------------------------------
+    if busy: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+
+        // Sonar Ring 1 (scale 1.0 -> 1.42, opacity 0.75 -> 0)
+        Rectangle {
+            property <length> sz: 136px + 57px * root.sonar1;
+            width: sz;
+            height: sz;
+            x: (parent.width - sz) / 2;
+            y: (parent.height - sz) / 2;
+            border-radius: 20px + 8px * root.sonar1;
+            border-width: 1.5px;
+            border-color: #10b981.with-alpha(0.75 * (1.0 - root.sonar1));
+            background: transparent;
+        }
+
+        // Sonar Ring 2 (0.7s phase delay)
+        Rectangle {
+            property <length> sz: 136px + 57px * root.sonar2;
+            width: sz;
+            height: sz;
+            x: (parent.width - sz) / 2;
+            y: (parent.height - sz) / 2;
+            border-radius: 20px + 8px * root.sonar2;
+            border-width: 1.5px;
+            border-color: #10b981.with-alpha(0.75 * (1.0 - root.sonar2));
+            background: transparent;
+        }
+
+        // 4 Target-Lock Corner Brackets (`-inset-3`, scale 1.06 <-> 0.98)
+        Rectangle {
+            property <length> bsz: 160px + (1.0 - 2.0 * root.bracket-phase) * 6px;
+            property <color> bracket-stroke: Palette.accent.with-alpha(0.35 + 0.65 * root.bracket-phase);
+            width: bsz;
+            height: bsz;
+            x: (parent.width - bsz) / 2;
+            y: (parent.height - bsz) / 2;
+            background: transparent;
+
+            // Top-left
+            Path {
+                x: 0px;
+                y: 0px;
+                width: 14px;
+                height: 14px;
+                viewbox-width: 14;
+                viewbox-height: 14;
+                commands: "M 1 14 L 1 5 Q 1 1 5 1 L 14 1";
+                stroke: parent.bracket-stroke;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+            }
+            // Top-right
+            Path {
+                x: parent.width - 14px;
+                y: 0px;
+                width: 14px;
+                height: 14px;
+                viewbox-width: 14;
+                viewbox-height: 14;
+                commands: "M 0 1 L 9 1 Q 13 1 13 5 L 13 14";
+                stroke: parent.bracket-stroke;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+            }
+            // Bottom-left
+            Path {
+                x: 0px;
+                y: parent.height - 14px;
+                width: 14px;
+                height: 14px;
+                viewbox-width: 14;
+                viewbox-height: 14;
+                commands: "M 1 0 L 1 9 Q 1 13 5 13 L 14 13";
+                stroke: parent.bracket-stroke;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+            }
+            // Bottom-right
+            Path {
+                x: parent.width - 14px;
+                y: parent.height - 14px;
+                width: 14px;
+                height: 14px;
+                viewbox-width: 14;
+                viewbox-height: 14;
+                commands: "M 0 13 L 9 13 Q 13 13 13 9 L 13 0";
+                stroke: parent.bracket-stroke;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+            }
+        }
+
+        // Glow shadow plate for handshake core
+        Rectangle {
+            width: 136px;
+            height: 136px;
+            x: (parent.width - 136px) / 2;
+            y: (parent.height - 136px) / 2;
+            border-radius: 16px;
+            background: Palette.handshake-bg;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #10b98147;
+        }
+
+        // Handshake Squircle Core
+        Rectangle {
+            width: 136px;
+            height: 136px;
+            x: (parent.width - 136px) / 2;
+            y: (parent.height - 136px) / 2;
+            border-radius: 16px;
+            background: Palette.handshake-bg;
+            border-width: 2px;
+            border-color: Palette.accent;
+            clip: true;
+
+            // Horizontal Laser Scanline (8% -> 90%)
+            Rectangle {
+                property <float> laser-alpha: root.laser-pos < 0.12
+                    ? (0.2 + root.laser-pos * 6.5)
+                    : (root.laser-pos > 0.88 ? (0.2 + (1.0 - root.laser-pos) * 6.5) : 1.0);
+                x: 11px;
+                width: parent.width - 22px;
+                height: 2px;
+                y: 11px + root.laser-pos * 111px;
+                background: @linear-gradient(
+                    90deg,
+                    #10b98100 0%,
+                    #10b981.with-alpha(self.laser-alpha) 24%,
+                    #6ee7b7.with-alpha(self.laser-alpha) 50%,
+                    #10b981.with-alpha(self.laser-alpha) 76%,
+                    #10b98100 100%
+                );
+                drop-shadow-blur: 12px;
+                drop-shadow-color: #10b981.with-alpha(0.9 * self.laser-alpha);
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+
+                // 5 Cipher Equalizer Bars (5px x 44px, gap 8px)
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+
+                    Rectangle {
+                        width: 5px;
+                        height: 44px;
+                        background: transparent;
+                        Rectangle {
+                            width: 5px;
+                            height: 44px * root.bar1;
+                            y: (44px - self.height) / 2;
+                            border-radius: 3px;
+                            background: Palette.accent.with-alpha(0.45 + 0.55 * root.bar1);
+                        }
+                    }
+                    Rectangle {
+                        width: 5px;
+                        height: 44px;
+                        background: transparent;
+                        Rectangle {
+                            width: 5px;
+                            height: 44px * root.bar2;
+                            y: (44px - self.height) / 2;
+                            border-radius: 3px;
+                            background: (Palette.light ? #10b981 : #6ee7b7).with-alpha(0.45 + 0.55 * root.bar2);
+                        }
+                    }
+                    Rectangle {
+                        width: 5px;
+                        height: 44px;
+                        background: transparent;
+                        Rectangle {
+                            width: 5px;
+                            height: 44px * root.bar3;
+                            y: (44px - self.height) / 2;
+                            border-radius: 3px;
+                            background: Palette.accent.with-alpha(0.45 + 0.55 * root.bar3);
+                        }
+                    }
+                    Rectangle {
+                        width: 5px;
+                        height: 44px;
+                        background: transparent;
+                        Rectangle {
+                            width: 5px;
+                            height: 44px * root.bar4;
+                            y: (44px - self.height) / 2;
+                            border-radius: 3px;
+                            background: (Palette.light ? #10b981 : #6ee7b7).with-alpha(0.45 + 0.55 * root.bar4);
+                        }
+                    }
+                    Rectangle {
+                        width: 5px;
+                        height: 44px;
+                        background: transparent;
+                        Rectangle {
+                            width: 5px;
+                            height: 44px * root.bar5;
+                            y: (44px - self.height) / 2;
+                            border-radius: 3px;
+                            background: Palette.accent.with-alpha(0.45 + 0.55 * root.bar5);
+                        }
+                    }
+                }
+
+                Text {
+                    text: "HANDSHAKE";
+                    color: Palette.accent-text;
+                    font-size: 10px;
+                    font-weight: 700;
+                    letter-spacing: 1.4px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+
+    // ---- 2. CONNECTED: BREATHING SQUIRCLE (DUAL-LAYER SHADOW) -------------
+    if !busy && connected: Rectangle {
+        property <length> core-sz: 136px + 3px * root.pulse;
+
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+
+        // Outer quiet frame (`-inset-3`, `rounded-[24px]`)
+        Rectangle {
+            width: 160px;
+            height: 160px;
+            x: (parent.width - 160px) / 2;
+            y: (parent.height - 160px) / 2;
+            border-radius: 24px;
+            border-width: 1px;
+            border-color: Palette.light ? #10b98140 : #10b98133;
+            background: transparent;
+        }
+
+        // Dark mode multi-layer shadow: Layer 2 (far soft bloom 50..76px)
+        if !Palette.light: Rectangle {
+            width: core-sz;
+            height: core-sz;
+            x: (parent.width - core-sz) / 2;
+            y: (parent.height - core-sz) / 2;
+            border-radius: 16px;
+            background: #10b981.with-alpha(0.25 + 0.22 * root.pulse);
+            drop-shadow-blur: 50px + 26px * root.pulse;
+            drop-shadow-color: #10b981.with-alpha(0.25 + 0.22 * root.pulse);
+        }
+
+        // Dark mode multi-layer shadow: Layer 1 (near core glow 22..38px)
+        if !Palette.light: Rectangle {
+            width: core-sz;
+            height: core-sz;
+            x: (parent.width - core-sz) / 2;
+            y: (parent.height - core-sz) / 2;
+            border-radius: 16px;
+            background: #10b981.with-alpha(0.58 + 0.42 * root.pulse);
+            drop-shadow-blur: 22px + 16px * root.pulse;
+            drop-shadow-color: #10b981.with-alpha(0.42 + 0.26 * root.pulse);
+        }
+
+        // Light mode multi-layer shadow: Layer 2 (spread halo ring 4px..8px)
+        if Palette.light: Rectangle {
+            property <length> spread: 4px + 4px * root.pulse;
+            width: core-sz + spread * 2;
+            height: core-sz + spread * 2;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px + spread;
+            background: #10b981.with-alpha(0.14 + 0.08 * root.pulse);
+        }
+
+        // Light mode multi-layer shadow: Layer 1 (elevation shadow 0 10..14px 26..36px)
+        if Palette.light: Rectangle {
+            width: core-sz;
+            height: core-sz;
+            x: (parent.width - core-sz) / 2;
+            y: (parent.height - core-sz) / 2;
+            border-radius: 16px;
+            background: #059669.with-alpha(0.65 + 0.35 * root.pulse);
+            drop-shadow-offset-y: 10px + 4px * root.pulse;
+            drop-shadow-blur: 26px + 10px * root.pulse;
+            drop-shadow-color: #059669.with-alpha(0.32 + 0.16 * root.pulse);
+        }
+
+        // Connected Squircle Button Face
+        Rectangle {
+            width: core-sz;
+            height: core-sz;
+            x: (parent.width - core-sz) / 2;
+            y: (parent.height - core-sz) / 2;
+            border-radius: 16px;
+            background: Palette.light
+                ? @linear-gradient(180deg, #10b981 0%, #059669 100%)
+                : @linear-gradient(180deg, #34d399 0%, #059669 100%);
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.clicked();
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    alignment: center;
+                    Path {
+                        width: 40px;
+                        height: 40px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M12 22 C12 22 20 18 20 12 L20 5 L12 2 L4 5 L4 12 C4 18 12 22 12 22 Z M9 12 L11 14 L15 10";
+                        stroke: Palette.on-accent;
+                        stroke-width: 2.2px;
+                        stroke-line-cap: round;
+                    }
+                }
+
+                Text {
+                    text: "ĐÃ KẾT NỐI";
+                    color: Palette.on-accent;
+                    font-size: 11px;
+                    font-weight: 800;
+                    letter-spacing: 0.8px;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: root.uptime;
+                    color: Palette.on-accent-dim;
+                    font-size: 10px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+
+    // ---- 3. IDLE: MINIMAL FLAT SQUIRCLE -----------------------------------
+    if !busy && !connected: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+
+        Rectangle {
+            width: 160px;
+            height: 160px;
+            x: (parent.width - 160px) / 2;
+            y: (parent.height - 160px) / 2;
+            border-radius: 24px;
+            border-width: 1px;
+            border-color: Palette.light ? #dce5df : #10b9811a;
+            background: transparent;
+        }
+
+        Rectangle {
+            width: 136px;
+            height: 136px;
+            x: (parent.width - 136px) / 2;
+            y: (parent.height - 136px) / 2;
+            border-radius: 16px;
+            background: Palette.card;
+            border-width: 1px;
+            border-color: idle-ta.has-hover ? Palette.accent : Palette.line-strong;
+            drop-shadow-blur: idle-ta.has-hover ? 24px : (Palette.light ? 4px : 0px);
+            drop-shadow-offset-y: (!idle-ta.has-hover && Palette.light) ? 2px : 0px;
+            drop-shadow-color: idle-ta.has-hover ? #10b98133 : Palette.card-shadow;
+            animate border-color { duration: 180ms; }
+            animate drop-shadow-blur { duration: 180ms; }
+
+            idle-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.clicked();
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    alignment: center;
+                    Path {
+                        width: 40px;
+                        height: 40px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M18.36 6.64 A9 9 0 1 1 5.63 6.64 M12 2 L12 12";
+                        stroke: Palette.accent;
+                        stroke-width: 2px;
+                        stroke-line-cap: round;
+                    }
+                }
+
+                Text {
+                    text: "KẾT NỐI";
+                    color: Palette.light ? #111815 : #6ee7b7;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.8px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "292VPN";
+    // Compact 395x650 desktop shell. Native Windows 11 DWM rounded corners +
+    // drop shadow replace the old per-pixel transparent software gutter, so
+    // window drag runs at native compositor frame rate with zero CPU blitting.
+    width: 395px;
+    height: 650px;
+    no-frame: true;
+    background: Palette.surface;
+    default-font-family: "Inter";
+
+    // ---- navigation -------------------------------------------------------
+    in-out property <int> active-tab: 0;
+    in-out property <float> tab-fade: 1.0;
+    callback set-tab(int);
+
+    // ---- connection status ------------------------------------------------
+    // 0 idle, 1 busy, 2 connected, 3 fault
+    in-out property <int> status-kind: 0;
+    in-out property <string> status-text: "Chưa được bảo vệ";
+    in-out property <bool> connected: false;
+    in-out property <bool> busy: false;
+    in-out property <string> uptime: "00:00:00";
+    in-out property <string> error-text: "";
+    callback connect-toggle();
+
+    // ---- animation drivers (pushed from Rust `fade::AnimClock`) -----------
+    in-out property <float> pulse: 0.0;
+    in-out property <float> dot-pulse: 0.0;
+    in-out property <float> bar1: 0.4;
+    in-out property <float> bar2: 0.7;
+    in-out property <float> bar3: 1.0;
+    in-out property <float> bar4: 0.7;
+    in-out property <float> bar5: 0.4;
+    in-out property <float> laser-pos: 0.5;
+    in-out property <float> sonar1: 0.0;
+    in-out property <float> sonar2: 0.5;
+    in-out property <float> bracket-phase: 0.5;
+
+    // ---- floating toast ---------------------------------------------------
+    in-out property <bool> toast-visible: false;
+    in-out property <bool> toast-warn: false;
+    in-out property <string> toast-text: "";
+    in-out property <float> toast-progress: 0.0;
+
+    // ---- selected server --------------------------------------------------
+    in-out property <string> server-name: "Chưa chọn máy chủ";
+    in-out property <string> server-code: "--";
+    in-out property <string> server-sub: "Mở tab Máy chủ để chọn";
+    in-out property <int> ping: 0;
+    in-out property <string> protocol: "";
+
+    // ---- live throughput & sparkline --------------------------------------
+    in-out property <string> down-text: "0.0";
+    in-out property <string> up-text: "0.0";
+    in-out property <string> spark-line: "";
+    in-out property <string> spark-area: "";
+
+    // ---- servers tab ------------------------------------------------------
+    in-out property <[ServerItem]> servers: [];
+    in-out property <string> search: "";
+    callback search-changed(string);
+    callback select-server(string);
+    callback refresh();
+
+    // ---- split tunnel -----------------------------------------------------
+    in-out property <[AppItem]> apps: [];
+    in-out property <[RunningAppItem]> running-apps: [];
+    in-out property <bool> app-picker-open: false;
+    in-out property <string> app-search: "";
+    in-out property <string> app-input: "";
+    in-out property <string> apps-summary: "Chưa chọn ứng dụng nào";
+    callback app-picker-toggle(bool);
+    callback app-refresh();
+    callback app-search-changed(string);
+    callback app-toggle(string);
+    callback app-add();
+    callback app-remove(string);
+
+    // ---- account ----------------------------------------------------------
+    in-out property <bool> activated: false;
+    in-out property <string> plan: "Chưa kích hoạt";
+    in-out property <string> account-id: "—";
+    in-out property <string> expiry: "—";
+    in-out property <string> activated-at: "—";
+    in-out property <string> public-ip: "";
+    in-out property <string> session-traffic: "0 B";
+    in-out property <string> app-version: "2.1.1";
+    in-out property <string> service-version: "2.1.1";
+    in-out property <string> key-input: "";
+    callback activate(string);
+    callback logout();
+    callback copy-account();
+
+    // ---- updater ----------------------------------------------------------
+    // 0 idle, 1 available, 2 downloading, 3 ready, 4 error
+    in-out property <int> update-kind: 0;
+    in-out property <string> update-badge: "Mới nhất";
+    in-out property <string> update-copy: "";
+    in-out property <float> update-progress: 0.0;
+    in-out property <bool> update-busy: false;
+    callback check-update();
+    callback apply-update();
+
+    // ---- settings ---------------------------------------------------------
+    in-out property <bool> auto-reconnect: true;
+    in-out property <bool> tun-mode: true;
+    in-out property <bool> auto-start: false;
+    in-out property <bool> light-theme: false;
+    in-out property <int> route-mode: 0;
+    callback toggle-setting(string, bool);
+    callback set-route-mode(int);
+    callback set-theme(bool);
+    callback export-diagnostics();
+
+    // ---- window chrome ----------------------------------------------------
+    callback window-drag-requested();
+    callback window-minimize();
+    callback window-close();
+
+    // =======================================================================
+    // ROOT SHELL (395x650px compact desktop window; DWM owns rounding & shadow)
+    // =======================================================================
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.shell-border;
+        clip: true;
+
+        // Subtle Ambient Glow (Dark Mode Only, radial-gradient at 50% 20%)
+        if !Palette.light: Rectangle {
+            x: -80px;
+            y: -90px;
+            width: parent.width + 160px;
+            height: 460px;
+            background: @radial-gradient(circle, #10b9811f 0%, #10b98100 62%);
+        }
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            spacing: 0px;
+
+            // ===============================================================
+            // TOP DESKTOP TITLE BAR (`h-11` = 44px)
+            // ===============================================================
+            Rectangle {
+                height: 44px;
+                background: Palette.chrome;
+
+                // Bottom hairline border
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: Palette.chrome-border;
+                }
+
+                // Drag surface behind header controls
+                TouchArea {
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                            root.window-drag-requested();
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    alignment: space-between;
+
+                    // Left: Brand Logo + 292VPN + Version + Protocol Badge
+                    HorizontalLayout {
+                        spacing: 7px;
+                        alignment: start;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 6px;
+                                clip: true;
+
+                                Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: @image-url("assets/logo.png");
+                                    image-fit: contain;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 0px;
+                            Text {
+                                text: "292";
+                                color: Palette.text-main;
+                                font-size: 12px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "VPN";
+                                color: Palette.accent;
+                                font-size: 12px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if root.app-version != "": VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: "v" + root.app-version;
+                                color: Palette.text-faint;
+                                font-size: 10px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if root.protocol != "" && root.protocol != "—": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 20px;
+                                border-radius: 4px;
+                                background: #10b9811a;
+                                border-width: 1px;
+                                border-color: Palette.accent-chip-border;
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+                                    Text {
+                                        text: root.protocol;
+                                        color: Palette.accent-text;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Right: Theme Toggle + Divider + Minimize + Close
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: end;
+
+                        // Theme Toggle (Sun in Dark, Moon in Light)
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 6px;
+                                background: theme-ta.has-hover ? Palette.hover-chrome : transparent;
+                                theme-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.set-theme(!root.light-theme);
+                                    }
+                                }
+                                if !Palette.light: Path {
+                                    x: 6px;
+                                    y: 6px;
+                                    width: 16px;
+                                    height: 16px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 M12 2 L12 4 M12 20 L12 22 M4.93 4.93 L6.34 6.34 M17.66 17.66 L19.07 19.07 M2 12 L4 12 M20 12 L22 12 M6.34 17.66 L4.93 19.07 M19.07 4.93 L17.66 6.34";
+                                    stroke: theme-ta.has-hover ? #ffffff : #6ee7b7;
+                                    stroke-width: 2px;
+                                    stroke-line-cap: round;
+                                }
+                                if Palette.light: Path {
+                                    x: 6px;
+                                    y: 6px;
+                                    width: 16px;
+                                    height: 16px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M21 12.79 A9 9 0 1 1 11.21 3 A7 7 0 0 0 21 12.79 Z";
+                                    stroke: theme-ta.has-hover ? #111815 : #4b5c53;
+                                    stroke-width: 2px;
+                                    stroke-line-cap: round;
+                                }
+                            }
+                        }
+
+                        // Divider
+                        VerticalLayout {
+                            alignment: center;
+                            padding-left: 2px;
+                            padding-right: 2px;
+                            Rectangle {
+                                width: 1px;
+                                height: 14px;
+                                background: Palette.line-med;
+                            }
+                        }
+
+                        // Minimize
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 6px;
+                                background: min-ta.has-hover ? Palette.hover-chrome : transparent;
+                                min-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.window-minimize();
+                                    }
+                                }
+                                Path {
+                                    x: 7px;
+                                    y: 7px;
+                                    width: 14px;
+                                    height: 14px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M5 12 L19 12";
+                                    stroke: min-ta.has-hover ? Palette.text-main : Palette.text-dim;
+                                    stroke-width: 2px;
+                                    stroke-line-cap: round;
+                                }
+                            }
+                        }
+
+                        // Close (hide to tray)
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 6px;
+                                background: close-ta.has-hover ? #ef444426 : transparent;
+                                close-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.window-close();
+                                    }
+                                }
+                                Path {
+                                    x: 7px;
+                                    y: 7px;
+                                    width: 14px;
+                                    height: 14px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M18 6 L6 18 M6 6 L18 18";
+                                    stroke: close-ta.has-hover ? Palette.danger : Palette.text-dim;
+                                    stroke-width: 2px;
+                                    stroke-line-cap: round;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===============================================================
+            // MAIN CONTENT BODY (`flex-1`)
+            // ===============================================================
+            Rectangle {
+                vertical-stretch: 1;
+                background: transparent;
+                clip: true;
+
+                // Animated container for tab content (smooth slide-up without
+                // offscreen opacity layer allocation).
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    y: (1.0 - root.tab-fade) * 6px;
+                    background: transparent;
+
+                    // -------------------------------------------------------
+                    // TAB 0: KẾT NỐI
+                    // -------------------------------------------------------
+                    if root.active-tab == 0: VerticalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        alignment: space-between;
+
+                        // Status Pill
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 28px;
+                                border-radius: 14px;
+                                background: root.status-kind == 2
+                                    ? #10b9811a
+                                    : root.status-kind == 1
+                                        ? Palette.warn-bg
+                                        : root.status-kind == 3
+                                            ? Palette.danger-bg
+                                            : Palette.pill-idle-bg;
+                                border-width: 1px;
+                                border-color: root.status-kind == 2
+                                    ? Palette.pill-conn-border
+                                    : root.status-kind == 1
+                                        ? Palette.warn-border
+                                        : root.status-kind == 3
+                                            ? Palette.danger-border
+                                            : Palette.pill-idle-border;
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 8px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 10px;
+                                            height: 10px;
+                                            background: transparent;
+
+                                            // Ping ring when busy
+                                            if root.status-kind == 1: Rectangle {
+                                                property <length> r: 8px + 6px * root.dot-pulse;
+                                                width: r;
+                                                height: r;
+                                                x: (parent.width - r) / 2;
+                                                y: (parent.height - r) / 2;
+                                                border-radius: r / 2;
+                                                background: Palette.warn.with-alpha(0.65 * (1.0 - root.dot-pulse));
+                                            }
+
+                                            Rectangle {
+                                                width: 8px;
+                                                height: 8px;
+                                                x: 1px;
+                                                y: 1px;
+                                                border-radius: 4px;
+                                                background: root.status-kind == 2
+                                                    ? Palette.accent-hi.with-alpha(0.45 + 0.55 * root.dot-pulse)
+                                                    : root.status-kind == 1
+                                                        ? Palette.warn
+                                                        : root.status-kind == 3
+                                                            ? Palette.danger
+                                                            : Palette.pill-idle-dot;
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: root.status-text;
+                                        color: root.status-kind == 2
+                                            ? Palette.accent-text
+                                            : root.status-kind == 1
+                                                ? Palette.warn-text
+                                                : root.status-kind == 3
+                                                    ? Palette.danger-text
+                                                    : Palette.text-dim;
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Center Squircle Power Button
+                        HorizontalLayout {
+                            alignment: center;
+                            PowerSquircle {
+                                connected: root.connected;
+                                busy: root.busy;
+                                uptime: root.uptime;
+                                pulse: root.pulse;
+                                bar1: root.bar1;
+                                bar2: root.bar2;
+                                bar3: root.bar3;
+                                bar4: root.bar4;
+                                bar5: root.bar5;
+                                laser-pos: root.laser-pos;
+                                sonar1: root.sonar1;
+                                sonar2: root.sonar2;
+                                bracket-phase: root.bracket-phase;
+                                clicked => {
+                                    root.connect-toggle();
+                                }
+                            }
+                        }
+
+                        // Inline error banner (only when daemon reports a fault)
+                        if root.error-text != "": Rectangle {
+                            border-radius: 10px;
+                            background: Palette.danger-bg;
+                            border-width: 1px;
+                            border-color: Palette.danger-border;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                padding-top: 7px;
+                                padding-bottom: 7px;
+                                Text {
+                                    text: root.error-text;
+                                    color: Palette.danger-text;
+                                    font-size: 11px;
+                                    font-weight: 500;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        // Bottom cards stack
+                        VerticalLayout {
+                            spacing: 12px;
+
+                            // Selected Server Card (`p-3.5 rounded-xl`)
+                            Rectangle {
+                                border-radius: 12px;
+                                background: Palette.card;
+                                border-width: 1px;
+                                border-color: srv-ta.has-hover ? Palette.accent : Palette.line-med;
+                                drop-shadow-offset-y: Palette.light ? 1px : 0px;
+                                drop-shadow-blur: Palette.light ? 3px : 0px;
+                                drop-shadow-color: Palette.card-shadow;
+                                animate border-color { duration: 150ms; }
+
+                                srv-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.set-tab(1);
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    padding: 14px;
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 12px;
+
+                                        Rectangle {
+                                            width: 36px;
+                                            height: 36px;
+                                            border-radius: 8px;
+                                            background: Palette.accent-chip;
+                                            border-width: 1px;
+                                            border-color: Palette.accent-chip-border;
+                                            Text {
+                                                text: root.server-code;
+                                                color: Palette.accent;
+                                                font-size: 12px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Text {
+                                                    text: root.server-name;
+                                                    color: Palette.text-main;
+                                                    font-size: 14px;
+                                                    font-weight: 600;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                }
+                                                if root.protocol != "" && root.protocol != "—": Rectangle {
+                                                    height: 17px;
+                                                    border-radius: 4px;
+                                                    background: Palette.accent-chip;
+                                                    border-width: 1px;
+                                                    border-color: Palette.accent-chip-border;
+                                                    HorizontalLayout {
+                                                        padding-left: 5px;
+                                                        padding-right: 5px;
+                                                        Text {
+                                                            text: root.protocol;
+                                                            color: Palette.accent-text;
+                                                            font-size: 9px;
+                                                            font-weight: 700;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Text {
+                                                text: (root.connected && root.public-ip != "" && root.public-ip != "—")
+                                                    ? root.public-ip
+                                                    : root.server-sub;
+                                                color: Palette.text-sub-green;
+                                                font-size: 11px;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: root.ping > 0 ? (root.ping + " ms") : "—";
+                                            color: Palette.accent;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            horizontal-alignment: right;
+                                        }
+                                        Text {
+                                            text: "Đổi máy chủ ›";
+                                            color: Palette.text-dim;
+                                            font-size: 10px;
+                                            horizontal-alignment: right;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Quick Activation Card (only when account is not yet activated)
+                            if !root.activated: Rectangle {
+                                border-radius: 12px;
+                                background: Palette.card;
+                                border-width: 1px;
+                                border-color: Palette.plan-border;
+                                drop-shadow-offset-y: Palette.light ? 1px : 0px;
+                                drop-shadow-blur: Palette.light ? 3px : 0px;
+                                drop-shadow-color: Palette.card-shadow;
+
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 10px;
+
+                                    Text {
+                                        text: "KÍCH HOẠT THIẾT BỊ";
+                                        color: Palette.accent-text;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.8px;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 36px;
+                                            border-radius: 8px;
+                                            background: Palette.surface;
+                                            border-width: 1px;
+                                            border-color: key-in-home.has-focus ? Palette.accent : Palette.line-strong;
+
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                key-in-home := TextInput {
+                                                    text <=> root.key-input;
+                                                    color: Palette.text-main;
+                                                    font-size: 12px;
+                                                    vertical-alignment: center;
+                                                    single-line: true;
+                                                    accepted => {
+                                                        root.activate(root.key-input);
+                                                    }
+                                                }
+                                            }
+                                            if root.key-input == "": Text {
+                                                x: 10px;
+                                                text: "Nhập mã bản quyền 292VPN...";
+                                                color: Palette.text-dim;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                                height: parent.height;
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            width: 82px;
+                                            height: 36px;
+                                            border-radius: 8px;
+                                            background: act-home-ta.has-hover ? Palette.accent-deep : Palette.accent;
+                                            act-home-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.activate(root.key-input);
+                                                }
+                                            }
+                                            Text {
+                                                text: "Kích hoạt";
+                                                color: Palette.on-accent;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Live Speed Metrics + Sparkline (`p-3.5 rounded-xl`)
+                            if root.activated: Rectangle {
+                                border-radius: 12px;
+                                background: Palette.card;
+                                border-width: 1px;
+                                border-color: Palette.line;
+                                drop-shadow-offset-y: Palette.light ? 1px : 0px;
+                                drop-shadow-blur: Palette.light ? 3px : 0px;
+                                drop-shadow-color: Palette.card-shadow;
+
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 8px;
+
+                                    HorizontalLayout {
+                                        spacing: 12px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+                                            Text {
+                                                text: "TẢI XUỐNG";
+                                                color: Palette.text-dim;
+                                                font-size: 10px;
+                                                letter-spacing: 0.6px;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                alignment: start;
+                                                Text {
+                                                    text: root.down-text;
+                                                    color: Palette.text-main;
+                                                    font-size: 16px;
+                                                    font-weight: 700;
+                                                }
+                                                Text {
+                                                    text: "Mbps";
+                                                    color: Palette.accent;
+                                                    font-size: 10px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: bottom;
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+                                            Text {
+                                                text: "TẢI LÊN";
+                                                color: Palette.text-dim;
+                                                font-size: 10px;
+                                                letter-spacing: 0.6px;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                alignment: start;
+                                                Text {
+                                                    text: root.up-text;
+                                                    color: Palette.text-main;
+                                                    font-size: 16px;
+                                                    font-weight: 700;
+                                                }
+                                                Text {
+                                                    text: "Mbps";
+                                                    color: Palette.accent;
+                                                    font-size: 10px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: bottom;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 56px Sparkline (`h-14 w-full`)
+                                    Rectangle {
+                                        height: 56px;
+                                        background: transparent;
+
+                                        if root.spark-area != "": Path {
+                                            width: 100%;
+                                            height: 100%;
+                                            viewbox-width: 300;
+                                            viewbox-height: 56;
+                                            commands: root.spark-area;
+                                            fill: Palette.light
+                                                ? @linear-gradient(180deg, #05966952 0%, #05966900 100%)
+                                                : @linear-gradient(180deg, #10b98152 0%, #10b98100 100%);
+                                        }
+                                        if root.spark-line != "": Path {
+                                            width: 100%;
+                                            height: 100%;
+                                            viewbox-width: 300;
+                                            viewbox-height: 56;
+                                            commands: root.spark-line;
+                                            stroke: Palette.light ? #059669 : #10b981;
+                                            stroke-width: 2.2px;
+                                            stroke-line-cap: round;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // -------------------------------------------------------
+                    // TAB 1: MÁY CHỦ
+                    // -------------------------------------------------------
+                    if root.active-tab == 1: VerticalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        spacing: 12px;
+
+                        // Search bar + Refresh button
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 38px;
+                                border-radius: 8px;
+                                background: Palette.card;
+                                border-width: 1px;
+                                border-color: srv-search.has-focus ? Palette.accent : Palette.line-strong;
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    srv-search := TextInput {
+                                        text <=> root.search;
+                                        color: Palette.text-main;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        edited => {
+                                            root.search-changed(self.text);
+                                        }
+                                    }
+                                }
+                                if root.search == "": Text {
+                                    x: 14px;
+                                    height: parent.height;
+                                    text: "Tìm quốc gia, thành phố hoặc mã...";
+                                    color: Palette.text-dim;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 38px;
+                                height: 38px;
+                                border-radius: 8px;
+                                background: ref-ta.has-hover ? Palette.accent-soft : Palette.card;
+                                border-width: 1px;
+                                border-color: ref-ta.has-hover ? Palette.accent : Palette.line-strong;
+                                ref-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.refresh();
+                                    }
+                                }
+                                Path {
+                                    x: 11px;
+                                    y: 11px;
+                                    width: 16px;
+                                    height: 16px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M21 12 A9 9 0 1 1 18.36 5.64 L21 8 M21 3 L21 8 L16 8";
+                                    stroke: ref-ta.has-hover ? Palette.accent : Palette.text-dim;
+                                    stroke-width: 2px;
+                                    stroke-line-cap: round;
+                                }
+                            }
+                        }
+
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                spacing: 8px;
+                                padding-right: 4px;
+
+                                for srv in root.servers: ServerRow {
+                                    item: srv;
+                                    picked(id) => {
+                                        root.select-server(id);
+                                    }
+                                }
+
+                                if root.servers.length == 0: Rectangle {
+                                    height: 96px;
+                                    border-radius: 12px;
+                                    background: Palette.card;
+                                    border-width: 1px;
+                                    border-color: Palette.line;
+                                    Text {
+                                        text: root.activated
+                                            ? "Không có máy chủ phù hợp"
+                                            : "Kích hoạt bản quyền để tải danh sách máy chủ";
+                                        color: Palette.text-dim;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // -------------------------------------------------------
+                    // TAB 2: TÀI KHOẢN
+                    // -------------------------------------------------------
+                    if root.active-tab == 2: ScrollView {
+                        VerticalLayout {
+                            alignment: start;
+                            padding: 16px;
+                            spacing: 14px;
+
+                            // Plan Gradient Card (`p-4 rounded-xl`)
+                            Rectangle {
+                                border-radius: 12px;
+                                background: @linear-gradient(135deg, Palette.plan-from 0%, Palette.card 55%, Palette.surface 100%);
+                                border-width: 1px;
+                                border-color: Palette.plan-border;
+                                drop-shadow-offset-y: Palette.light ? 1px : 0px;
+                                drop-shadow-blur: Palette.light ? 3px : 0px;
+                                drop-shadow-color: Palette.card-shadow;
+
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 4px;
+
+                                    Text {
+                                        text: "GÓI ĐANG SỬ DỤNG";
+                                        color: Palette.accent-text;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        letter-spacing: 1.2px;
+                                    }
+
+                                    Text {
+                                        text: root.plan;
+                                        color: Palette.text-main;
+                                        font-size: 20px;
+                                        font-weight: 800;
+                                    }
+
+                                    Text {
+                                        text: root.activated
+                                            ? ("Hết hạn: " + root.expiry)
+                                            : "Chưa kích hoạt bản quyền trên máy này";
+                                        color: Palette.text-plan-sub;
+                                        font-size: 12px;
+                                    }
+
+                                    // Unactivated: inline license key entry
+                                    if !root.activated: VerticalLayout {
+                                        padding-top: 10px;
+                                        spacing: 8px;
+
+                                        Rectangle {
+                                            height: 36px;
+                                            border-radius: 8px;
+                                            background: Palette.card;
+                                            border-width: 1px;
+                                            border-color: key-in-acc.has-focus ? Palette.accent : Palette.line-strong;
+
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 12px;
+                                                key-in-acc := TextInput {
+                                                    text <=> root.key-input;
+                                                    color: Palette.text-main;
+                                                    font-size: 12px;
+                                                    vertical-alignment: center;
+                                                    single-line: true;
+                                                    accepted => {
+                                                        root.activate(root.key-input);
+                                                    }
+                                                }
+                                            }
+                                            if root.key-input == "": Text {
+                                                x: 12px;
+                                                height: parent.height;
+                                                text: "Nhập mã kích hoạt...";
+                                                color: Palette.text-dim;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            height: 34px;
+                                            border-radius: 8px;
+                                            background: act-btn.has-hover ? Palette.accent-deep : Palette.accent;
+                                            act-btn := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.activate(root.key-input);
+                                                }
+                                            }
+                                            Text {
+                                                text: "Kích hoạt ngay";
+                                                color: Palette.on-accent;
+                                                font-size: 12px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    // Activated: real in-app updater action
+                                    if root.activated: VerticalLayout {
+                                        padding-top: 12px;
+                                        spacing: 8px;
+
+                                        if root.update-kind != 0: VerticalLayout {
+                                            spacing: 5px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text {
+                                                    text: root.update-copy;
+                                                    color: root.update-kind == 4 ? Palette.danger-text : Palette.text-dim;
+                                                    font-size: 11px;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: root.update-badge;
+                                                    color: root.update-kind == 4 ? Palette.danger : Palette.accent;
+                                                    font-size: 10px;
+                                                    font-weight: 700;
+                                                }
+                                            }
+                                            if root.update-busy: Rectangle {
+                                                height: 4px;
+                                                border-radius: 2px;
+                                                background: Palette.line;
+                                                clip: true;
+                                                Rectangle {
+                                                    x: 0px;
+                                                    width: parent.width * root.update-progress;
+                                                    height: 100%;
+                                                    border-radius: 2px;
+                                                    background: Palette.accent;
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            height: 34px;
+                                            border-radius: 8px;
+                                            background: root.update-busy
+                                                ? Palette.track-off
+                                                : (upd-btn.has-hover ? Palette.accent-deep : Palette.accent);
+                                            upd-btn := TouchArea {
+                                                mouse-cursor: root.update-busy ? default : pointer;
+                                                clicked => {
+                                                    if root.update-busy {
+                                                        return;
+                                                    }
+                                                    if root.update-kind == 3 {
+                                                        root.apply-update();
+                                                    } else {
+                                                        root.check-update();
+                                                    }
+                                                }
+                                            }
+                                            Text {
+                                                text: root.update-kind == 3
+                                                    ? "Cài bản cập nhật mới"
+                                                    : (root.update-busy ? "Đang tải cập nhật…" : "Kiểm tra cập nhật");
+                                                color: Palette.on-accent;
+                                                font-size: 12px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Account Info Card (`rounded-xl divide-y`)
+                            Rectangle {
+                                border-radius: 12px;
+                                background: Palette.card;
+                                border-width: 1px;
+                                border-color: Palette.line;
+                                drop-shadow-offset-y: Palette.light ? 1px : 0px;
+                                drop-shadow-blur: Palette.light ? 3px : 0px;
+                                drop-shadow-color: Palette.card-shadow;
+
+                                VerticalLayout {
+                                    spacing: 0px;
+
+                                    // Row 1: Key hint (clickable copy)
+                                    HorizontalLayout {
+                                        padding: 14px;
+                                        alignment: space-between;
+                                        Text {
+                                            text: "Mã tài khoản";
+                                            color: Palette.text-dim;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle {
+                                            width: copy-text.preferred-width;
+                                            height: copy-text.preferred-height;
+                                            background: transparent;
+                                            copy-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.copy-account();
+                                                }
+                                            }
+                                            copy-text := Text {
+                                                text: root.account-id + (root.account-id != "—" ? " ⧉" : "");
+                                                color: Palette.accent;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Palette.hairline;
+                                    }
+
+                                    // Row 2: Activated date
+                                    HorizontalLayout {
+                                        padding: 14px;
+                                        alignment: space-between;
+                                        Text {
+                                            text: "Ngày kích hoạt";
+                                            color: Palette.text-dim;
+                                            font-size: 12px;
+                                        }
+                                        Text {
+                                            text: root.activated-at;
+                                            color: Palette.text-main;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Palette.hairline;
+                                    }
+
+                                    // Row 3: Real session traffic
+                                    HorizontalLayout {
+                                        padding: 14px;
+                                        alignment: space-between;
+                                        Text {
+                                            text: "Lưu lượng phiên";
+                                            color: Palette.text-dim;
+                                            font-size: 12px;
+                                        }
+                                        Text {
+                                            text: root.session-traffic;
+                                            color: Palette.text-main;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Palette.hairline;
+                                    }
+
+                                    // Row 4: Service version
+                                    HorizontalLayout {
+                                        padding: 14px;
+                                        alignment: space-between;
+                                        Text {
+                                            text: "Phiên bản";
+                                            color: Palette.text-dim;
+                                            font-size: 12px;
+                                        }
+                                        Text {
+                                            text: "v" + root.service-version;
+                                            color: Palette.text-main;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Logout button (when activated)
+                            if root.activated: Rectangle {
+                                height: 38px;
+                                border-radius: 10px;
+                                background: out-ta.has-hover ? Palette.danger-bg : Palette.card;
+                                border-width: 1px;
+                                border-color: out-ta.has-hover ? Palette.danger-border : Palette.line;
+                                animate background { duration: 150ms; }
+                                out-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.logout();
+                                    }
+                                }
+                                Text {
+                                    // Không gọi đây là "Đăng xuất thiết bị": server chỉ thu
+                                    // hồi session, liên kết máy-key vẫn giữ và chỉ admin gỡ được.
+                                    text: "Đăng xuất (máy vẫn còn gắn key)";
+                                    color: out-ta.has-hover ? Palette.danger-text : Palette.text-dim;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // -------------------------------------------------------
+                    // TAB 3: CÀI ĐẶT (MAIN LIST)
+                    // -------------------------------------------------------
+                    if root.active-tab == 3 && !root.app-picker-open: ScrollView {
+                        VerticalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            spacing: 10px;
+
+                            // 1. Split Tunnel / Routing Mode Card (matches HTML 3-button card)
+                            Rectangle {
+                                border-radius: 12px;
+                                background: Palette.card;
+                                border-width: 1px;
+                                border-color: Palette.line;
+                                drop-shadow-offset-y: Palette.light ? 1px : 0px;
+                                drop-shadow-blur: Palette.light ? 3px : 0px;
+                                drop-shadow-color: Palette.card-shadow;
+
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 10px;
+
+                                    Text {
+                                        text: "Chế độ định tuyến";
+                                        color: Palette.text-main;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 30px;
+                                            border-radius: 8px;
+                                            background: root.route-mode == 0 ? Palette.accent-mid : Palette.seg-off-bg;
+                                            border-width: 1px;
+                                            border-color: root.route-mode == 0 ? Palette.accent : Palette.line-med;
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.set-route-mode(0);
+                                                }
+                                            }
+                                            Text {
+                                                text: "Toàn bộ";
+                                                color: root.route-mode == 0 ? Palette.on-accent : Palette.text-dim;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 30px;
+                                            border-radius: 8px;
+                                            background: root.route-mode == 1 ? Palette.accent-mid : Palette.seg-off-bg;
+                                            border-width: 1px;
+                                            border-color: root.route-mode == 1 ? Palette.accent : Palette.line-med;
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.set-route-mode(1);
+                                                }
+                                            }
+                                            Text {
+                                                text: "Chỉ app chọn";
+                                                color: root.route-mode == 1 ? Palette.on-accent : Palette.text-dim;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 30px;
+                                            border-radius: 8px;
+                                            background: root.route-mode == 2 ? Palette.accent-mid : Palette.seg-off-bg;
+                                            border-width: 1px;
+                                            border-color: root.route-mode == 2 ? Palette.accent : Palette.line-med;
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.set-route-mode(2);
+                                                }
+                                            }
+                                            Text {
+                                                text: "Bỏ qua app";
+                                                color: root.route-mode == 2 ? Palette.on-accent : Palette.text-dim;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    // Compact launcher into App Picker when split-tunnel is active
+                                    if root.route-mode != 0: VerticalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            height: 1px;
+                                            background: Palette.hairline;
+                                        }
+                                        Rectangle {
+                                            border-radius: 8px;
+                                            background: pick-ta.has-hover ? Palette.accent-soft : transparent;
+                                            pick-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.app-picker-toggle(true);
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                padding-top: 4px;
+                                                padding-bottom: 4px;
+                                                padding-left: 4px;
+                                                padding-right: 4px;
+                                                spacing: 8px;
+                                                alignment: space-between;
+
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    spacing: 1px;
+                                                    Text {
+                                                        text: "Ứng dụng áp dụng";
+                                                        color: Palette.text-main;
+                                                        font-size: 11px;
+                                                        font-weight: 600;
+                                                    }
+                                                    Text {
+                                                        text: root.apps-summary;
+                                                        color: Palette.text-dim;
+                                                        font-size: 10px;
+                                                        overflow: elide;
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle {
+                                                        height: 24px;
+                                                        border-radius: 6px;
+                                                        background: Palette.accent-chip;
+                                                        border-width: 1px;
+                                                        border-color: Palette.accent-chip-border;
+                                                        HorizontalLayout {
+                                                            padding-left: 8px;
+                                                            padding-right: 8px;
+                                                            Text {
+                                                                text: "Chọn (" + root.apps.length + ") ›";
+                                                                color: Palette.accent-text;
+                                                                font-size: 10px;
+                                                                font-weight: 700;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2. Real Settings Toggle Cards (exact HTML card layout)
+                            SettingCard {
+                                title: "Tự động kết nối lại";
+                                subtitle: "Tự khôi phục đường hầm khi mạng gián đoạn";
+                                checked: root.auto-reconnect;
+                                toggled(v) => {
+                                    root.toggle-setting("auto_reconnect", v);
+                                }
+                            }
+
+                            SettingCard {
+                                title: "Chế độ TUN";
+                                subtitle: "Định tuyến toàn hệ thống qua card mạng ảo";
+                                checked: root.tun-mode;
+                                toggled(v) => {
+                                    root.toggle-setting("tun", v);
+                                }
+                            }
+
+                            SettingCard {
+                                title: "Khởi động cùng Windows";
+                                subtitle: "Tự chạy dưới khay hệ thống (quyền quản trị viên)";
+                                checked: root.auto-start;
+                                toggled(v) => {
+                                    root.toggle-setting("auto_start", v);
+                                }
+                            }
+
+                            // 3. Diagnostics button
+                            Rectangle {
+                                height: 36px;
+                                border-radius: 10px;
+                                background: diag-ta.has-hover ? Palette.accent-soft : Palette.card;
+                                border-width: 1px;
+                                border-color: diag-ta.has-hover ? Palette.accent : Palette.line;
+                                diag-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.export-diagnostics();
+                                    }
+                                }
+                                Text {
+                                    text: "Xuất chẩn đoán";
+                                    color: diag-ta.has-hover ? Palette.accent : Palette.text-dim;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // -------------------------------------------------------
+                    // TAB 3 SUBPAGE: CHỌN ỨNG DỤNG (SPLIT TUNNEL)
+                    // -------------------------------------------------------
+                    if root.active-tab == 3 && root.app-picker-open: VerticalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 10px;
+
+                        // Header bar
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+
+                            Rectangle {
+                                height: 28px;
+                                border-radius: 7px;
+                                background: back-ta.has-hover ? Palette.accent-soft : Palette.card;
+                                border-width: 1px;
+                                border-color: Palette.line-strong;
+                                back-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.app-picker-toggle(false);
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: "‹ Xong";
+                                        color: Palette.accent;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: root.route-mode == 1 ? "Chỉ đi qua VPN" : "Bỏ qua VPN";
+                                color: Palette.text-main;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                height: 24px;
+                                border-radius: 6px;
+                                background: Palette.accent-chip;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    Text {
+                                        text: root.apps.length + " app";
+                                        color: Palette.accent-text;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Search running apps + refresh
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 34px;
+                                border-radius: 8px;
+                                background: Palette.card;
+                                border-width: 1px;
+                                border-color: app-s.has-focus ? Palette.accent : Palette.line-strong;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    app-s := TextInput {
+                                        text <=> root.app-search;
+                                        color: Palette.text-main;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        edited => {
+                                            root.app-search-changed(self.text);
+                                        }
+                                    }
+                                }
+                                if root.app-search == "": Text {
+                                    x: 10px;
+                                    height: parent.height;
+                                    text: "Tìm ứng dụng đang chạy...";
+                                    color: Palette.text-dim;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 66px;
+                                height: 34px;
+                                border-radius: 8px;
+                                background: app-ref.has-hover ? Palette.accent-soft : Palette.card;
+                                border-width: 1px;
+                                border-color: app-ref.has-hover ? Palette.accent : Palette.line-strong;
+                                app-ref := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.app-refresh();
+                                    }
+                                }
+                                Text {
+                                    text: "Làm mới";
+                                    color: Palette.accent;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                spacing: 10px;
+                                padding-right: 4px;
+
+                                // Currently running apps
+                                Text {
+                                    text: "ỨNG DỤNG ĐANG CHẠY";
+                                    color: Palette.text-dim;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.8px;
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    for p in root.running-apps: RunningAppRow {
+                                        item: p;
+                                        toggled(n) => {
+                                            root.app-toggle(n);
+                                        }
+                                    }
+                                    if root.running-apps.length == 0: Text {
+                                        text: "Không tìm thấy ứng dụng đang chạy phù hợp.";
+                                        color: Palette.text-dim;
+                                        font-size: 11px;
+                                    }
+                                }
+
+                                // Selected apps
+                                if root.apps.length > 0: VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "ĐÃ CHỌN (" + root.apps.length + ")";
+                                        color: Palette.text-dim;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.8px;
+                                    }
+                                    for a in root.apps: AppRow {
+                                        item: a;
+                                        removed(v) => {
+                                            root.app-remove(v);
+                                        }
+                                    }
+                                }
+
+                                // Manual entry fallback
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "THÊM THỦ CÔNG (.EXE HOẶC ĐƯỜNG DẪN)";
+                                        color: Palette.text-dim;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.8px;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 34px;
+                                            border-radius: 8px;
+                                            background: Palette.card;
+                                            border-width: 1px;
+                                            border-color: app-in.has-focus ? Palette.accent : Palette.line-strong;
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                app-in := TextInput {
+                                                    text <=> root.app-input;
+                                                    color: Palette.text-main;
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                    single-line: true;
+                                                    accepted => {
+                                                        root.app-add();
+                                                    }
+                                                }
+                                            }
+                                            if root.app-input == "": Text {
+                                                x: 10px;
+                                                height: parent.height;
+                                                text: "vd: chrome.exe";
+                                                color: Palette.text-dim;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        Rectangle {
+                                            width: 58px;
+                                            height: 34px;
+                                            border-radius: 8px;
+                                            background: add-ta.has-hover ? Palette.accent-deep : Palette.accent;
+                                            add-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.app-add();
+                                                }
+                                            }
+                                            Text {
+                                                text: "Thêm";
+                                                color: Palette.on-accent;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===============================================================
+            // BOTTOM NAVIGATION BAR (`h-[58px]`, `grid-cols-4`)
+            // ===============================================================
+            Rectangle {
+                height: 58px;
+                background: Palette.chrome;
+
+                Rectangle {
+                    y: 0px;
+                    width: 100%;
+                    height: 1px;
+                    background: Palette.chrome-border;
+                }
+
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    spacing: 0px;
+
+                    NavItem {
+                        horizontal-stretch: 1;
+                        label: "Kết nối";
+                        icon: "M12 22 C12 22 20 18 20 12 L20 5 L12 2 L4 5 L4 12 C4 18 12 22 12 22 Z";
+                        active: root.active-tab == 0;
+                        pressed => {
+                            root.set-tab(0);
+                        }
+                    }
+
+                    NavItem {
+                        horizontal-stretch: 1;
+                        label: "Máy chủ";
+                        icon: "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 M12 2 L12 22 M2 12 L22 12";
+                        active: root.active-tab == 1;
+                        pressed => {
+                            root.set-tab(1);
+                        }
+                    }
+
+                    NavItem {
+                        horizontal-stretch: 1;
+                        label: "Tài khoản";
+                        icon: "M20 21 L20 19 A4 4 0 0 0 16 15 L8 15 A4 4 0 0 0 4 19 L4 21 M12 3 A4 4 0 1 0 12 11 A4 4 0 1 0 12 3";
+                        active: root.active-tab == 2;
+                        pressed => {
+                            root.set-tab(2);
+                        }
+                    }
+
+                    NavItem {
+                        horizontal-stretch: 1;
+                        label: "Cài đặt";
+                        icon: "M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9 M19.4 15 A1.65 1.65 0 0 0 19.73 16.82 L19.79 16.88 A2 2 0 1 1 16.96 19.71 L16.9 19.65 A1.65 1.65 0 0 0 15.08 19.32 A1.65 1.65 0 0 0 14.08 20.83 L14.08 21 A2 2 0 1 1 10.08 21 L10.08 20.91 A1.65 1.65 0 0 0 9 19.4 A1.65 1.65 0 0 0 7.18 19.73 L7.12 19.79 A2 2 0 1 1 4.29 16.96 L4.35 16.9 A1.65 1.65 0 0 0 4.68 15.08 A1.65 1.65 0 0 0 3.17 14.08 L3 14.08 A2 2 0 1 1 3 10.08 L3.09 10.08 A1.65 1.65 0 0 0 4.6 9 A1.65 1.65 0 0 0 4.27 7.18 L4.21 7.12 A2 2 0 1 1 7.04 4.29 L7.1 4.35 A1.65 1.65 0 0 0 8.92 4.68 A1.65 1.65 0 0 0 9.92 3.17 L9.92 3 A2 2 0 1 1 13.92 3 L13.92 3.09 A1.65 1.65 0 0 0 15 4.6 A1.65 1.65 0 0 0 16.82 4.27 L16.88 4.21 A2 2 0 1 1 19.71 7.04 L19.65 7.1 A1.65 1.65 0 0 0 19.32 8.92 A1.65 1.65 0 0 0 20.83 9.92 L21 9.92 A2 2 0 1 1 21 13.92 L20.91 13.92 A1.65 1.65 0 0 0 19.4 15 Z";
+                        active: root.active-tab == 3;
+                        pressed => {
+                            root.set-tab(3);
+                        }
+                    }
+                }
+            }
+        }
+
+        // ===================================================================
+        // FLOATING TOAST OVERLAY (`toastIn` animation, 95% opaque + shadow)
+        // ===================================================================
+        // Explicit `height: self.preferred-height` is critical: in Slint, a
+        // free-positioned child `Rectangle` with no explicit `height` defaults
+        // to `parent.height` (the entire 650px window!).
+        if root.toast-visible: Rectangle {
+            x: 16px;
+            width: parent.width - 32px;
+            height: toast-row.preferred-height;
+            y: parent.height - 68px - self.height + (1.0 - root.toast-progress) * 12px;
+            border-radius: 12px;
+            background: Palette.toast-bg.with-alpha(0.95 * root.toast-progress);
+            border-width: 1px;
+            border-color: (root.toast-warn ? #f59e0b : #10b981).with-alpha(0.4 * root.toast-progress);
+            drop-shadow-offset-y: 8px;
+            drop-shadow-blur: 22px;
+            drop-shadow-color: (Palette.light ? #111815 : #000000).with-alpha((Palette.light ? 0.15 : 0.5) * root.toast-progress);
+
+            toast-row := HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 10px;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: (root.toast-warn ? #f59e0b : #10b981).with-alpha(root.toast-progress);
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.toast-text;
+                    color: (root.toast-warn ? Palette.toast-warn-text : Palette.toast-text).with-alpha(root.toast-progress);
+                    font-size: 12px;
+                    font-weight: 500;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

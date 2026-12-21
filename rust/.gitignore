@@ -1,0 +1,31 @@
+/target
+**/*.rs.bk
+Cargo.lock.bak
+/.vs
+/.opencode
+# Agent scratch and auto-memory: machine state, never source.
+/.claude
+/.memory
+
+# Staged artifacts: binaries, installer output, release manifests.
+/dist
+/release
+/installer/Output
+*.pdb
+*.log
+
+# Local instrumentation from the QUIC/carrier tests. quinn writes qlogs for every
+# connection a test run makes, and a pcap of loopback is hundreds of megabytes.
+*.pcap
+*.qlog
+/docs/scratch/
+
+# Local smoke-test artefacts from the UI harness.
+tmp-*.png
+tmp-*.txt
+.env
+.env.*
+
+# MoSSFormer2 weights downloaded for the voice-probe work: 670 MB, tai tao duoc, khong phai source.
+/checkpoints
+

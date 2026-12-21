@@ -1,0 +1,9 @@
+{
+  "manifest_urls": [
+    "https://raw.githubusercontent.com/keyesvn/292VpvRelease/main/update/stable.json",
+    "https://cdn.jsdelivr.net/gh/keyesvn/292VpvRelease@main/update/stable.json"
+  ],
+  "trusted_signer_thumbprints": [
+    "9C82EE2CA3B31AD41A57C584D391610CF0F369DF"
+  ]
+}

@@ -1,0 +1,16 @@
+[package]
+name = "mirage-socks5"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "SOCKS5 server side of MIRAGE-X: the loopback boundary sing-box connects to"
+
+[dependencies]
+mirage-wire = { workspace = true }
+mirage-mux = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

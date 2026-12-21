@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "version": "2.1.1",
+  "release_notes_url": "https://github.com/keyesvn/292VpvRelease/releases/tag/292vpn-v2.1.1",
+  "installer": {
+    "urls": [
+      "https://github.com/keyesvn/292VpvRelease/releases/download/292vpn-v2.1.1/292VPN-2.1.1-windows-amd64-setup.exe"
+    ],
+    "sha256": "decabec7109b1d8de47ec3e5e2118c9011632fa6e9aad04104fc232c6cecc64a",
+    "size": 38402016,
+    "signer_thumbprint": "9C82EE2CA3B31AD41A57C584D391610CF0F369DF"
+  }
+}

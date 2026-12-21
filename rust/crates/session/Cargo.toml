@@ -1,0 +1,14 @@
+[package]
+name = "mirage-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "MIRAGE-X session layer: record lifecycle, duplicate suppression, carrier switch"
+
+[dependencies]
+mirage-wire = { workspace = true }
+
+[lints]
+workspace = true

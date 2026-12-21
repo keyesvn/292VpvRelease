@@ -1,0 +1,47 @@
+[package]
+name = "mx-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "MIRAGE-X server: terminates both carriers and dials the client's targets"
+
+[[bin]]
+name = "mx-server"
+path = "src/main.rs"
+
+[lib]
+name = "mx_server"
+path = "src/lib.rs"
+
+[dependencies]
+mirage-wire = { workspace = true }
+mirage-session = { workspace = true }
+mirage-mux = { workspace = true }
+mirage-transport = { workspace = true }
+mirage-engine = { workspace = true }
+mirage-socks5 = { workspace = true }
+vpn-core = { workspace = true }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
+anyhow = { workspace = true }
+bytes = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging"] }
+rcgen = "0.14"
+rustls-pemfile = "2.2.0"
+
+[dev-dependencies]
+# The client facade, so an authorisation test can be written against a real dial rather
+# than a fake `Link`: whether a node admits a client is a fact about both ends, and the
+# proof's bytes come from the client's TLS exporter.
+#
+# This is a cycle — `mirage-client` dev-depends on `mx-server` — and cargo allows it
+# precisely for this shape, where a library's test suite needs the peer binary's logic.
+mirage-client = { workspace = true }
+
+[lints]
+workspace = true

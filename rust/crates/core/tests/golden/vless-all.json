@@ -1,0 +1,221 @@
+{
+  "log": {
+    "level": "info"
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "https",
+        "tag": "dns-remote",
+        "server": "1.1.1.1",
+        "detour": "proxy-out"
+      },
+      {
+        "type": "https",
+        "tag": "dns-fallback",
+        "server": "9.9.9.9",
+        "detour": "proxy-out"
+      },
+      {
+        "type": "local",
+        "tag": "dns-bootstrap"
+      }
+    ],
+    "final": "dns-remote",
+    "strategy": "ipv4_only"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "292vpn-1234",
+      "address": [
+        "172.19.0.1/30"
+      ],
+      "mtu": 1400,
+      "auto_route": true,
+      "strict_route": false,
+      "endpoint_independent_nat": true,
+      "stack": "system"
+    },
+    {
+      "type": "mixed",
+      "tag": "local-in",
+      "listen": "127.0.0.1",
+      "listen_port": 10809
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "server": "103.190.37.169",
+      "server_port": 443,
+      "tag": "proxy-out",
+      "uuid": "11111111-2222-3333-4444-555555555555",
+      "tls": {
+        "enabled": true,
+        "server_name": "cdn.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/ws",
+        "headers": {
+          "Host": "cdn.example.com"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "server": "103.190.37.169",
+      "server_port": 443,
+      "tag": "voip-out",
+      "uuid": "11111111-2222-3333-4444-555555555555",
+      "tls": {
+        "enabled": true,
+        "server_name": "cdn.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/ws",
+        "headers": {
+          "Host": "cdn.example.com"
+        }
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "direct-out"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "process_name": [
+          "292VPN-VoiceProbe.exe"
+        ],
+        "outbound": "voip-out"
+      },
+      {
+        "process_path_regex": [
+          "(?i)[\\\\/]292VPN-VoiceProbe\\.exe$"
+        ],
+        "outbound": "voip-out"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct-out"
+      },
+      {
+        "ip_cidr": [
+          "1.1.1.1/32",
+          "1.0.0.1/32"
+        ],
+        "network": [
+          "tcp"
+        ],
+        "port": [
+          80
+        ],
+        "outbound": "proxy-out"
+      },
+      {
+        "process_path_regex": [
+          "(?i)[\\\\/]ProtonVPN\\.Client\\.exe$",
+          "(?i)[\\\\/]ProtonVPNService\\.exe$",
+          "(?i)[\\\\/]ProtonVPN\\.WireGuardService\\.exe$",
+          "(?i)[\\\\/]nordvpn-service\\.exe$",
+          "(?i)[\\\\/]NordVPN\\.exe$",
+          "(?i)[\\\\/]nordvpnwg\\.exe$",
+          "(?i)[\\\\/]wireguard\\.exe$",
+          "(?i)[\\\\/]openvpn\\.exe$",
+          "(?i)[\\\\/]openvpn-gui\\.exe$",
+          "(?i)[\\\\/]tunnel\\.exe$"
+        ],
+        "outbound": "direct-out"
+      },
+      {
+        "protocol": [
+          "quic"
+        ],
+        "action": "reject",
+        "method": "default"
+      },
+      {
+        "ip_cidr": [
+          "103.190.37.169/32"
+        ],
+        "outbound": "direct-out"
+      },
+      {
+        "network": [
+          "tcp",
+          "udp"
+        ],
+        "port": [
+          5060,
+          5061
+        ],
+        "outbound": "voip-out"
+      },
+      {
+        "process_name": [
+          "MicroSIP.exe",
+          "microsip.exe",
+          "Zoiper.exe",
+          "zoiper.exe",
+          "linphone.exe",
+          "3CXPhone.exe",
+          "3CXWin8Phone.exe",
+          "Bria.exe",
+          "PhonerLite.exe",
+          "Jitsi.exe"
+        ],
+        "outbound": "voip-out"
+      },
+      {
+        "process_path_regex": [
+          "(?i)[\\\\/]MicroSIP\\.exe$",
+          "(?i)[\\\\/]microsip\\.exe$",
+          "(?i)[\\\\/]Zoiper\\.exe$",
+          "(?i)[\\\\/]zoiper\\.exe$",
+          "(?i)[\\\\/]linphone\\.exe$",
+          "(?i)[\\\\/]3CXPhone\\.exe$",
+          "(?i)[\\\\/]3CXWin8Phone\\.exe$",
+          "(?i)[\\\\/]Bria\\.exe$",
+          "(?i)[\\\\/]PhonerLite\\.exe$",
+          "(?i)[\\\\/]Jitsi\\.exe$"
+        ],
+        "outbound": "voip-out"
+      }
+    ],
+    "final": "proxy-out",
+    "auto_detect_interface": true,
+    "find_process": true,
+    "default_domain_resolver": "dns-bootstrap"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "secret": ""
+    },
+    "cache_file": {
+      "enabled": true,
+      "path": "C:\\Users\\Admin\\AppData\\Local\\292VPN\\cache\\cache.db"
+    }
+  }
+}

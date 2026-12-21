@@ -1,0 +1,37 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Build, stage, verify and release 292VPN — `cargo xtask <verb>`"
+publish = false
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
+[dependencies]
+vpn-proto = { workspace = true }
+vpn-api = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+reqwest = { workspace = true, features = ["blocking"] }
+# Decompression only: two of the four pinned redistributables are published as
+# `.zip` archives, and the manifest pins the hash of the file *inside* the
+# archive (which is what gets staged), so the download has to be opened.
+# `zlib-rs` is the pure-Rust backend, so no C toolchain is needed; the writer
+# half is still compiled, which is what the tests use to build fixtures.
+zip = { version = "5", default-features = false, features = [
+    "deflate-flate2-zlib-rs",
+] }
+
+[target.'cfg(windows)'.dependencies]
+vpn-winsys = { workspace = true }
+
+[lints]
+workspace = true

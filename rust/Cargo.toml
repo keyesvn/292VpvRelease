@@ -1,0 +1,86 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wire",
+    "crates/session",
+    "crates/transport",
+    "crates/mux",
+    "crates/engine",
+    "crates/socks5",
+    "crates/relay",
+    "crates/proto",
+    "crates/mx-server",
+    "crates/mirage-client",
+    "crates/core",
+    "crates/api",
+    "crates/singbox",
+    "crates/svc",
+    "crates/ctl",
+    "crates/ui",
+    "crates/xtask",
+    "crates/winsys",
+]
+
+[workspace.package]
+version = "2.1.1"
+edition = "2021"
+rust-version = "1.85"
+license = "proprietary"
+authors = ["292VPN Team"]
+
+[workspace.dependencies]
+mirage-wire = { path = "crates/wire" }
+mirage-session = { path = "crates/session" }
+mirage-transport = { path = "crates/transport" }
+mirage-mux = { path = "crates/mux" }
+mirage-engine = { path = "crates/engine" }
+mirage-socks5 = { path = "crates/socks5" }
+mirage-relay = { path = "crates/relay" }
+mirage-client = { path = "crates/mirage-client" }
+vpn-proto = { path = "crates/proto" }
+vpn-winsys = { path = "crates/winsys" }
+vpn-core = { path = "crates/core" }
+vpn-api = { path = "crates/api" }
+vpn-singbox = { path = "crates/singbox" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "process",
+    "net",
+    "time",
+    "sync",
+    "io-util",
+    "fs",
+    "signal",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "json",
+    "stream",
+] }
+sha2 = "0.10"
+base64 = "0.22"
+percent-encoding = "2"
+url = "2"
+hex = "0.4"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+bytes = "1"
+async-trait = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+panic = "abort"
+strip = "symbols"
+debug = false

@@ -1,0 +1,83 @@
+[package]
+name = "vpn-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "292vpn-ui: the Slint tray-and-window front end for 292vpn-svc"
+publish = false
+
+# The UI is a workspace member, unlike the scratch copy this replaced. Both
+# binaries need their own metadata, and `292vpn-ui` must stay the shipped name:
+# the service checks the client image path against `<installdir>\292vpn-ui.exe`
+# (`vpn_winsys::paths::trusted_clients`) and refuses anything else.
+[[bin]]
+name = "292vpn-ui"
+path = "src/main.rs"
+
+[[bin]]
+# Visual harness: the same `.slint` with sample data, for screenshots without an
+# activated account. Not shipped, not staged.
+name = "292vpn-ui-preview"
+path = "src/bin/preview.rs"
+
+[dependencies]
+vpn-proto = { workspace = true }
+vpn-winsys = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# WM_NCLBUTTONDOWN drag for the frameless window; no other Win32 call is used.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    # `ReleaseCapture`, required before posting `WM_NCLBUTTONDOWN`.
+    "Win32_UI_Input_KeyboardAndMouse",
+    # Tray icon: Shell_NotifyIconW plus the message loop's windows.
+    "Win32_UI_Shell",
+    "Win32_Graphics_Gdi",
+    # Native Windows 11 DWM attributes for frameless rounded shell + shadow.
+    "Win32_Graphics_Dwm",
+    # Clipboard copy for account key hint.
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Time",
+] }
+raw-window-handle = "0.6"
+tray-icon = "0.27"
+
+# Pinned: `slint` and `slint-build` must be the same release, and the generated
+# `ServerItem` struct field names are part of this crate's code.
+#
+# No default features: the defaults pull in both renderers at once.
+#
+# Skia renderer (`renderer-winit-skia`): uses Skia software rasterization on
+# Windows, which supports per-pixel transparent windows (true 14px rounded
+# corners + soft outer drop shadow via DWM), crisp DirectWrite/Skia text
+# shaping, smooth anti-aliased vector paths, and zero GPU driver / OpenGL FBO
+# opacity-layer artifacts.
+slint = { version = "=1.13.1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-winit-skia",
+    "unstable-winit-030",
+    # Exposes `ui.window().window_handle()` so the drag can reach the real HWND
+    # (`drag_window` on winit needs it, and winit is not a direct dependency).
+    "raw-window-handle-06",
+] }
+
+[build-dependencies]
+slint-build = "=1.13.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+# `win.rs`, `tray.rs` and `single.rs` are Win32 FFI: window procedures, the tray
+# message loop and a named-mutex single-instance check.
+[lints.rust]
+unsafe_code = "allow"

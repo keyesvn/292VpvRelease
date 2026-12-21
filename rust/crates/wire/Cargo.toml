@@ -1,0 +1,17 @@
+[package]
+name = "mirage-wire"
+description = "MIRAGE-X session wire format: framing, replay window, flow state, resume, carrier arbitration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Deliberately dependency-free. This crate is the part that must be auditable
+# in one sitting, and it is also the part that has to compile and be unit
+# tested on any host (including CI without a Windows SDK).
+[dependencies]
+
+[dev-dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "mirage-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "MIRAGE-X relay: pipes a TCP stream through a mux stream with credit-driven reads"
+
+[dependencies]
+mirage-wire = { workspace = true }
+mirage-mux = { workspace = true }
+
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "io-util", "macros"] }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "time"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+E:\Python\292VPN-Rust\tools\golden\bin\GoldenDump.exe.config
+E:\Python\292VPN-Rust\tools\golden\bin\GoldenDump.exe
+E:\Python\292VPN-Rust\tools\golden\bin\GoldenDump.pdb
+E:\Python\292VPN-Rust\tools\golden\obj\Release\GoldenDump.csproj.AssemblyReference.cache
+E:\Python\292VPN-Rust\tools\golden\obj\Release\GoldenDump.GeneratedMSBuildEditorConfig.editorconfig
+E:\Python\292VPN-Rust\tools\golden\obj\Release\GoldenDump.AssemblyInfoInputs.cache
+E:\Python\292VPN-Rust\tools\golden\obj\Release\GoldenDump.AssemblyInfo.cs
+E:\Python\292VPN-Rust\tools\golden\obj\Release\GoldenDump.csproj.CoreCompileInputs.cache
+E:\Python\292VPN-Rust\tools\golden\obj\Release\GoldenDump.exe
+E:\Python\292VPN-Rust\tools\golden\obj\Release\GoldenDump.pdb

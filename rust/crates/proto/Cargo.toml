@@ -1,0 +1,18 @@
+[package]
+name = "vpn-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "IPC contract shared by 292vpn-svc and 292vpn-ui"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+hex = { workspace = true }
+
+[lints]
+workspace = true

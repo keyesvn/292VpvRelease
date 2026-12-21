@@ -1,0 +1,22 @@
+[package]
+name = "vpn-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Profile parsing and sing-box config building for 292VPN"
+
+[dependencies]
+vpn-proto = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+percent-encoding = { workspace = true }
+base64 = { workspace = true }
+url = { workspace = true }
+tracing = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

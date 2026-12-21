@@ -1,0 +1,46 @@
+[package]
+name = "mirage-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "MIRAGE-X client: a loopback SOCKS5 proxy over one tunnel session"
+
+[[bin]]
+name = "mirage-client"
+path = "src/main.rs"
+
+[lib]
+name = "mirage_client"
+path = "src/lib.rs"
+
+[dependencies]
+mirage-wire = { workspace = true }
+mirage-session = { workspace = true }
+mirage-mux = { workspace = true }
+mirage-transport = { workspace = true }
+mirage-engine = { workspace = true }
+mirage-socks5 = { workspace = true }
+mirage-relay = { workspace = true }
+# For `TunnelConfig::from_link`: a `mirage://` link has one parser in this workspace, in
+# `vpn_core::mirage`, and a second copy here is how the bench tool and the daemon drift apart.
+# `vpn-core` is a leaf (proto, serde, url) and does not depend on the tunnel, so this adds a
+# config parser to the client, not a second TLS stack.
+vpn-core = { workspace = true }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
+anyhow = { workspace = true }
+bytes = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging"] }
+
+[dev-dependencies]
+mx-server = { path = "../mx-server" }
+async-trait = { workspace = true }
+rcgen = "0.14"
+
+[lints]
+workspace = true

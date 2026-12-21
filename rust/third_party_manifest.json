@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "dependencies": [
+    {
+      "name": "sing-box",
+      "version": "1.14.0",
+      "path": "dist/sing-box.exe",
+      "sha256": "AAD0EDE010EAFA7B277E520464F3A66FDE820103D737EFF739F40F3CC9451DCC",
+      "source": "https://github.com/SagerNet/sing-box/releases/tag/v1.14.0",
+      "source_artifact": "sing-box-1.14.0-windows-amd64.zip",
+      "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.0/sing-box-1.14.0-windows-amd64.zip",
+      "archive_member": "sing-box-1.14.0-windows-amd64/sing-box.exe"
+    },
+    {
+      "name": "libcronet",
+      "version": "1.14.0",
+      "path": "dist/libcronet.dll",
+      "sha256": "EEE741046F0A3975124BAE349AEAC237AA306F3CC4DE59FF5DE070E74DBFDAEB",
+      "source": "https://github.com/SagerNet/sing-box/releases/tag/v1.14.0",
+      "source_artifact": "sing-box-1.14.0-windows-amd64.zip",
+      "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.0/sing-box-1.14.0-windows-amd64.zip",
+      "archive_member": "sing-box-1.14.0-windows-amd64/libcronet.dll"
+    },
+    {
+      "name": "Wintun",
+      "version": "0.14.1",
+      "path": "dist/wintun.dll",
+      "sha256": "E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE",
+      "source": "https://www.wintun.net/builds/wintun-0.14.1.zip",
+      "source_artifact": "wintun/bin/amd64/wintun.dll",
+      "download_url": "https://www.wintun.net/builds/wintun-0.14.1.zip",
+      "archive_member": "wintun/bin/amd64/wintun.dll"
+    },
+    {
+      "name": "WireGuard for Windows",
+      "version": "1.1",
+      "path": "dist/wireguard-amd64-1.1.msi",
+      "sha256": "6DAA5D37A9E2950DFB8C48B95AB8E562CB2BAD1C785D020F38F97BEA4C6A5566",
+      "source": "https://download.wireguard.com/windows-client/",
+      "source_artifact": "wireguard-amd64-1.1.msi",
+      "download_url": "https://download.wireguard.com/windows-client/wireguard-amd64-1.1.msi"
+    }
+  ]
+}

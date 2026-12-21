@@ -1,0 +1,7 @@
+# Aliases for the repo's own tooling, so the commands in `docs/mirage-x.md`
+# work as written (`cargo xtask stage`, `cargo xtask installer`, ...).
+#
+# `xtask` is a real workspace member, not a cargo plugin, because it needs the
+# same dependency graph and toolchain as the product crates.
+[alias]
+xtask = "run -p xtask --"

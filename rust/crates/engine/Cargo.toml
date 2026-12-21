@@ -1,0 +1,28 @@
+[package]
+name = "mirage-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "MIRAGE-X session engine: carrier arbitration, mux dispatch and reconnect"
+
+[dependencies]
+mirage-wire = { workspace = true }
+mirage-session = { workspace = true }
+mirage-transport = { workspace = true }
+mirage-mux = { workspace = true }
+mirage-relay = { workspace = true }
+mirage-socks5 = { workspace = true }
+
+async-trait = { workspace = true }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
+
+[lints]
+workspace = true

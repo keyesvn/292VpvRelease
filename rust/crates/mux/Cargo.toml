@@ -1,0 +1,16 @@
+[package]
+name = "mirage-mux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "MIRAGE-X stream multiplexing over one tunnel session"
+
+[dependencies]
+mirage-wire = { workspace = true }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

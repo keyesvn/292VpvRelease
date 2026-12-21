@@ -1,0 +1,37 @@
+[package]
+name = "mirage-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "MIRAGE-X carrier adapters: QUIC/UDP via quinn, TLS/TCP via tokio-rustls"
+
+[dependencies]
+mirage-wire = { workspace = true }
+mirage-session = { workspace = true }
+
+quinn = { version = "0.11", default-features = false, features = [
+    "runtime-tokio",
+    "rustls-aws-lc-rs",
+    "log",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+    "aws_lc_rs",
+    "prefer-post-quantum",
+    "std",
+    "logging",
+] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "io-util", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging"] }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+async-trait = "0.1"
+bytes = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+rcgen = "0.14"
+async-trait = "0.1"
+
+[lints]
+workspace = true
